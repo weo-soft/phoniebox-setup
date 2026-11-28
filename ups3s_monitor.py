@@ -9,6 +9,13 @@
 # (9.0 V empty to 12.6 V full) through a 0.01 Ohm shunt. The percentage follows
 # the vendor formula (bus voltage - 9.0 V) / 3.6 V * 100.
 #
+# Short charger dropouts would make the published percentage jump between the
+# charging and the discharging level. The status file therefore keeps the last
+# charging reading until UPS3S_DISPLAY_HOLD_SEC has passed since that sample, as
+# long as the state leaves 'charging' and the percentage falls by more than
+# UPS3S_DISPLAY_DROP_POINTS. The measurement itself stays available in the
+# percent_raw and state_raw fields.
+#
 # The service is installed by ups3s_install.sh and started by systemd. The
 # values can be tuned through the environment file /etc/ups3s-monitor.conf.
 # =============================================================================
@@ -48,6 +55,8 @@ DEFAULT_CHARGING_MA = 50.0
 DEFAULT_DISCHARGING_MA = 200.0
 DEFAULT_CURRENT_SIGN = 1.0
 DEFAULT_STATUS_FILE = "/run/ups3s/status.json"
+DEFAULT_DISPLAY_HOLD_SEC = 30.0
+DEFAULT_DISPLAY_DROP_POINTS = 3.0
 
 STOP_REQUESTED = False
 
@@ -163,6 +172,42 @@ def battery_state(current_ma, charging_ma, discharging_ma):
     return "idle"
 
 
+class DisplayFilter:
+    """Holds the last charging reading through brief charger dropouts."""
+
+    def __init__(self, hold_sec, drop_points):
+        self._hold_sec = hold_sec
+        self._drop_points = drop_points
+        self._percent = None
+        self._state = None
+        self._charging_at = None
+
+    def update(self, percent, state, now):
+        """Return the values to publish for the sample taken at ``now``."""
+        if self._percent is None:
+            self._percent = percent
+            self._state = state
+            if state == "charging":
+                self._charging_at = now
+            return percent, state
+
+        if state == "charging":
+            self._percent = percent
+            self._state = state
+            self._charging_at = now
+            return percent, state
+
+        if (self._state == "charging"
+                and percent < self._percent - self._drop_points
+                and self._charging_at is not None
+                and now - self._charging_at < self._hold_sec):
+            return self._percent, self._state
+
+        self._percent = percent
+        self._state = state
+        return percent, state
+
+
 def write_status(path, payload):
     if not path:
         return
@@ -199,6 +244,10 @@ def parse_args(argv):
                         default=_env_float("UPS3S_DISCHARGING_THRESHOLD_MA", DEFAULT_DISCHARGING_MA))
     parser.add_argument("--current-sign", type=float,
                         default=_env_float("UPS3S_CURRENT_SIGN", DEFAULT_CURRENT_SIGN))
+    parser.add_argument("--display-hold-sec", type=float,
+                        default=_env_float("UPS3S_DISPLAY_HOLD_SEC", DEFAULT_DISPLAY_HOLD_SEC))
+    parser.add_argument("--display-drop-points", type=float,
+                        default=_env_float("UPS3S_DISPLAY_DROP_POINTS", DEFAULT_DISPLAY_DROP_POINTS))
     parser.add_argument("--status-file",
                         default=os.environ.get("UPS3S_STATUS_FILE", DEFAULT_STATUS_FILE))
     args = parser.parse_args(argv)
@@ -213,6 +262,10 @@ def parse_args(argv):
         parser.error("--cells must be at least 1")
     if args.current_sign not in (-1.0, 1.0):
         parser.error("--current-sign must be 1 or -1")
+    if args.display_hold_sec < 0:
+        parser.error("--display-hold-sec must not be negative")
+    if args.display_drop_points < 0:
+        parser.error("--display-drop-points must not be negative")
 
     return args
 
@@ -226,6 +279,7 @@ def main(argv=None):
     sensor = None
     last_error = None
     last_error_time = 0.0
+    display_filter = DisplayFilter(args.display_hold_sec, args.display_drop_points)
 
     while not STOP_REQUESTED:
         try:
@@ -240,6 +294,7 @@ def main(argv=None):
                 args.charging_threshold_ma,
                 args.discharging_threshold_ma,
             )
+            shown_percent, shown_state = display_filter.update(percent, state, time.monotonic())
 
             payload = {
                 "status": "ok",
@@ -251,8 +306,10 @@ def main(argv=None):
                 "shunt_voltage_mv": round(reading["shunt_voltage_mv"], 3),
                 "current_ma": round(current_ma, 1),
                 "power_w": round(reading["power_w"], 3),
-                "percent": round(percent, 1),
-                "state": state,
+                "percent": round(shown_percent, 1),
+                "percent_raw": round(percent, 1),
+                "state": shown_state,
+                "state_raw": state,
                 "cells": args.cells,
             }
             write_status(args.status_file, payload)

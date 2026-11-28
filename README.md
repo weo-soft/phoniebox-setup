@@ -11,6 +11,7 @@ on a Raspberry Pi — fully automated over SSH, without prompts.
 | `ups3s.sh` | Waveshare UPS Module 3S settings, the monitor check, the remote installer call and the battery block of the application configuration |
 | `ups3s_install.sh` | Root script that installs the UPS monitor service and enables I2C on the Pi |
 | `ups3s_monitor.py` | Userspace INA219 reader for the UPS; runs as the `ups3s-monitor` service |
+| `backup.sh` | Backup and restore of the application settings and the RFID card database (sourced by both scripts) |
 | `.env` | **Script configuration** — SSH connection data (`PI_HOST`, `SSH_USER`, `SSH_PASSWORD`) and the optional GitHub source URL (`SOURCE_URL`). Contains credentials, **never uploaded to the Pi**, **never committed to git** (see `.gitignore`). Create it from `.env-example`. |
 | `.env-example` | **Template** for `.env` with example values. Copy it and fill in your values: `cp .env-example .env && chmod 600 .env`. |
 | `phoniebox.config` | **Application configuration** — all non-interactive installer options (`GIT_USER`, `GIT_BRANCH`, `ENABLE_*`, ...). This is the file transferred to the installer. |
@@ -23,7 +24,7 @@ the installation process:
 
 | | `.env` | `phoniebox.config` |
 | --- | --- | --- |
-| Contents | SSH connection (`PI_HOST`, `SSH_USER`, `SSH_PASSWORD`), source URL (`SOURCE_URL`), optional `APP_CONFIG`/`REBOOT`/`VERIFY_HOST_KEY` | Installer options: `GIT_USER`, `GIT_BRANCH`, `ENABLE_STATIC_IP`, `RFID_READER_MODULE`, ... |
+| Contents | SSH connection (`PI_HOST`, `SSH_USER`, `SSH_PASSWORD`), source URL (`SOURCE_URL`), optional `APP_CONFIG`/`REBOOT`/`VERIFY_HOST_KEY`/`SHOW_LOG` and the backup settings (`BACKUP`, `RESTORE`, `RESTORE_CONFIG`, `BACKUP_DIR`) | Installer options: `GIT_USER`, `GIT_BRANCH`, `ENABLE_STATIC_IP`, `RFID_READER_MODULE`, ... |
 | Transferred to the Pi? | **Never** | Yes (as `/tmp/install_config.env`) |
 | Security | Keep private: `chmod 600 .env`; listed in `.gitignore` (use `.env-example` as template) | Must not contain SSH credentials |
 
@@ -74,23 +75,28 @@ script handles the complete flow:
 6. Stop the jukebox service of an existing installation — it makes the installer
    skip the reader registration, see
    [Installation over an existing installation](#installation-over-an-existing-installation)
-7. Check the configured RFID reader against the hardware on the Pi
+7. Back up the settings and the RFID card database of the existing installation
+   on this machine — see [Backup and restore](#backup-and-restore)
+8. Check the configured RFID reader against the hardware on the Pi
    — see [RFID reader check](#rfid-reader-check)
-8. Upload `phoniebox.config` to `/tmp/install_config.env` on the Pi
+9. Upload `phoniebox.config` to `/tmp/install_config.env` on the Pi
    (the resolved source `GIT_USER`/`GIT_BRANCH` is written into the uploaded
    file — see [Setting the source](#setting-the-source-repobranch))
-9. Download `install-jukebox.sh` and run it non-interactively with `--config`
-   (output is streamed live, including the path of the installation log
-   `INSTALLATION_LOGFILE=...`)
-10. Check the reader configuration and the MCP23017
+10. Download `install-jukebox.sh` and run it non-interactively with `--config`
+    (output is streamed live, including the path of the installation log
+    `INSTALLATION_LOGFILE=...`)
+11. Check the reader configuration and the MCP23017
     — see [RFID reader check](#rfid-reader-check) and
     [I2C GPIO expander (MCP23017)](#i2c-gpio-expander-mcp23017)
-11. Enable the battery display in the application configuration and restart
+12. Merge the backed up cards into the fresh card database and, on request,
+    restore the configuration files
+    — see [Backup and restore](#backup-and-restore)
+13. Enable the battery display in the application configuration and restart
     the jukebox service
     — see [Battery display](#battery-display)
-12. Check the UPS 3S, the running monitor and the battery display
+14. Check the UPS 3S, the running monitor and the battery display
     — see [Waveshare UPS Module 3S](#waveshare-ups-module-3s-ina219)
-13. optionally: reboot the Raspberry Pi (`--reboot`)
+15. optionally: reboot the Raspberry Pi (`--reboot`)
 
 > The non-interactive mode skips the welcome and the final reboot prompts —
 > the caller is responsible for the reboot (hence the `--reboot` option).
@@ -162,6 +168,10 @@ Then simply run:
 | `-r, --reboot` | Reboot the Raspberry Pi after a successful installation (or `REBOOT=true` in `.env`). |
 | `--verify-host-key` | Verify the SSH host key against `~/.ssh/known_hosts` (`accept-new`; or `VERIFY_HOST_KEY=true` in `.env`). See [SSH host key handling](#ssh-host-key-handling). |
 | `--show-log` | Show the detailed installation log (`~/INSTALL-<timestamp>.log`) **live** while the installation runs (or `SHOW_LOG=true` in `.env`). The script tails the log file on the Pi in a parallel SSH session until the installation finishes. |
+| `--no-backup` | Do not back up the settings and the RFID card database of an existing installation, and do not restore the cards afterwards (or `BACKUP=false` in `.env`). |
+| `--no-restore` | Back up the existing installation, but do not restore the registered cards (or `RESTORE=false` in `.env`). |
+| `--restore-config` | Also restore the configuration files of the backup after the installation (or `RESTORE_CONFIG=true` in `.env`). See [Backup and restore](#backup-and-restore). |
+| `--backup-dir <dir>` | Local directory for the backups (or `BACKUP_DIR=<dir>` in `.env`; default: `backups/` next to the script). |
 | `-h, --help` | Show help |
 
 Command line arguments override the values from `.env`.
@@ -225,6 +235,84 @@ application is not part of that handling, and it matters for the RFID reader:
 
 The jukebox daemon is a user service of the SSH user
 (`systemctl --user jukebox-daemon`), so it is controlled without `sudo`.
+
+## Backup and restore
+
+An installation over an existing installation removes the directory
+`~/RPi-Jukebox-RFID`, including the RFID card database and the application
+configuration. Before that step the script downloads the settings directory of
+the installation and keeps it on the machine that runs the setup:
+
+```text
+<backup dir>/<host>-<timestamp>/
+├── shared/settings/       cards.yaml, jukebox.yaml, rfid.yaml, gpio.yaml, ...
+├── settings.tar.gz        the downloaded archive
+├── backup-info.txt        host, date, revision, file and card count
+├── cards-current.yaml     the card database after the installation
+└── cards-restored.yaml    the merged card database that was installed
+```
+
+The default backup directory is `backups/` next to `setup-phoniebox.sh`; it is
+ignored by Git. `--backup-dir <dir>` (or `BACKUP_DIR` in `.env`) changes it. A
+relative `BACKUP_DIR` is resolved against the directory of the `.env` file.
+Only the settings are backed up, not the music library.
+
+The backup contains the application configuration and can therefore contain
+credentials (for example a Jellyfin password). The directory of a run is
+created with mode `700`; keep the backup private and never commit it.
+
+### Restore of the registered cards
+
+After a successful installation the script merges the backed up card database
+into the fresh one:
+
+- the restored database contains every card of the backup and every card the
+  new installation already holds;
+- a card ID that exists in both databases keeps the entry of the new
+  installation;
+- the file is validated with the YAML parser of the application venv before it
+  replaces `shared/settings/cards.yaml`;
+- the jukebox service is stopped while the file is written — it saves its card
+  database on exit and would otherwise overwrite the restored file; it is
+  started again afterwards.
+
+The merge runs only when the backup contains at least one card. A fresh SD card
+has no installation to back up, so the step reports that there is nothing to
+back up and nothing to restore.
+
+### Restore of the configuration (`--restore-config`)
+
+`--restore-config` additionally restores the configuration files of the backup
+(`*.yaml` except `cards.yaml` and `rfid.yaml`): for example `jukebox.yaml`,
+`gpio.yaml`, `mcp23017.yaml`, `sync_rfidcards.yaml` and `logger.yaml`.
+
+- `rfid.yaml` is not restored: the RFID reader is configured from
+  `phoniebox.config` during the installation and the settings there are
+  authoritative.
+- The expander settings (bus, address and the enabled module) are re-applied
+  from `phoniebox.config` after the restore, when `ENABLE_MCP23017=true`.
+- The battery display block is written again after the restore, when
+  `ENABLE_UPS3S=true`.
+- The configuration the installer wrote is kept as
+  `~/RPi-Jukebox-RFID/shared/settings.pre-restore.tar.gz` on the Pi.
+
+Configuration files are restored as they were in the backup. Settings that a
+newer application release adds stay at their defaults unless the backup already
+contains them; a configuration from an older release can therefore differ from
+the new application defaults.
+
+### Manual recovery
+
+The backup directory is a plain copy of the settings. To restore a file by
+hand:
+
+```bash
+scp "<backup dir>/<host>-<timestamp>/shared/settings/cards.yaml" \
+    <user>@<host>:RPi-Jukebox-RFID/shared/settings/cards.yaml
+```
+
+Stop the jukebox service before replacing the card database and start it again
+afterwards.
 
 ## Customizing the application configuration (`phoniebox.config`)
 
@@ -667,3 +755,15 @@ as "enabled in the boot config, active after the next reboot".
 - **Two 5 V sources on the Pi** — do not connect the UPS 3S 5 V output and the
   PowerBlock 5 V output to the Pi's 5 V rail at the same time. Use the UPS as
   the input of the PowerBlock (or one of the two, not both).
+- **The backup cannot be created** — the script aborts before the installation
+  changes anything. Check that the backup directory is writable and that the
+  SSH connection works, or install without a backup with `--no-backup`. The
+  message names the directory.
+- **The registered cards were not restored** — the summary names the reason.
+  `no existing installation` means there was nothing to back up (fresh SD
+  card); `no cards in the backup` means the old card database was empty. A
+  restored database is in `<backup dir>/<host>-<timestamp>/cards-restored.yaml`
+  and can be copied to the Pi by hand.
+- **The configuration was not restored** — `--restore-config` is required (or
+  `RESTORE_CONFIG=true` in `.env`). The reader configuration `rfid.yaml` is
+  never restored because `phoniebox.config` configures the reader.

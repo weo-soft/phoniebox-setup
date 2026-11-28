@@ -160,6 +160,11 @@ UPS3S_CHARGING_THRESHOLD_MA=50
 UPS3S_DISCHARGING_THRESHOLD_MA=200
 UPS3S_CURRENT_SIGN=1
 UPS3S_STATUS_FILE=/run/ups3s/status.json
+# Keep the published percentage through charger dropouts of up to this many
+# seconds (0 disables the hold) and only when it falls by more than this many
+# percentage points. The raw measurement stays in percent_raw/state_raw.
+UPS3S_DISPLAY_HOLD_SEC=30
+UPS3S_DISPLAY_DROP_POINTS=3
 CONF
 chmod 0644 "$CONFIG_FILE"
 

@@ -4,3 +4,6 @@
 #   cp phoniebox.config-example phoniebox.config
 .env
 phoniebox.config
+
+# Local backups of the settings and the RFID card database of the Pis
+backups/

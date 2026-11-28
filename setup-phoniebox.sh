@@ -15,14 +15,18 @@
 #   5. Configure the Waveshare UPS Module 3S (INA219) monitor when it is enabled
 #   6. Stop the jukebox service of an existing installation (it makes the
 #      installer skip the reader registration)
-#   7. Check the configured RFID reader against the hardware on the Pi
-#   8. Upload the application config to /tmp/install_config.env
-#   9. Download install-jukebox.sh and run it non-interactively with --config
-#  10. Check the reader configuration and the MCP23017
-#  11. Enable the battery display in the application configuration and restart
+#   7. Back up the settings and the RFID card database of the existing
+#      installation on this machine
+#   8. Check the configured RFID reader against the hardware on the Pi
+#   9. Upload the application config to /tmp/install_config.env
+#  10. Download install-jukebox.sh and run it non-interactively with --config
+#  11. Check the reader configuration and the MCP23017
+#  12. Merge the backed up cards into the fresh card database and, on request,
+#      restore the configuration files
+#  13. Enable the battery display in the application configuration and restart
 #      the jukebox service so it loads the new settings
-#  12. Check the UPS 3S, the running monitor and the battery display
-#  13. optionally: reboot the Raspberry Pi (--reboot)
+#  14. Check the UPS 3S, the running monitor and the battery display
+#  15. optionally: reboot the Raspberry Pi (--reboot)
 #
 # Configuration is split into two files:
 #   - .env               the script's OWN settings: SSH connection data
@@ -72,6 +76,15 @@ fi
 # shellcheck source=/dev/null
 source "$UPS3S_HELPER"
 
+# Backup and restore of the settings and the RFID card database
+BACKUP_HELPER="${SCRIPT_DIR}/backup.sh"
+if [[ ! -f "$BACKUP_HELPER" ]]; then
+    echo "ERROR: Backup helper not found: $BACKUP_HELPER" >&2
+    exit 1
+fi
+# shellcheck source=/dev/null
+source "$BACKUP_HELPER"
+
 # Reader settings of the effective configuration, filled by
 # build_effective_config() and used by check_rfid_reader().
 RFID_EFFECTIVE_ENABLE="true"
@@ -87,6 +100,14 @@ RFID_READER_ARG=""
 DO_REBOOT="false"
 VERIFY_HOST_KEY="false"
 SHOW_LOG="false"
+BACKUP_ENABLE="true"
+BACKUP_RESTORE="true"
+BACKUP_RESTORE_CONFIG="false"
+BACKUP_ROOT=""
+BACKUP_CLI_SET="false"
+RESTORE_CLI_SET="false"
+RESTORE_CONFIG_CLI_SET="false"
+BACKUP_DIR_CLI_SET="false"
 
 usage() {
     cat <<EOF
@@ -131,7 +152,24 @@ Options:
                          installation runs — a parallel SSH session tails the
                          log file on the Pi until the installation finishes.
                          Default: off (only the installer's console output).
+  --no-backup            Do not back up the settings and the RFID card
+                         database of an existing installation, and do not
+                         restore the cards afterwards.
+  --no-restore           Back up the existing installation, but do not restore
+                         the registered cards after the installation.
+  --restore-config       Also restore the configuration files of the backup.
+                         The card database and the reader configuration are
+                         handled separately; device settings come from the
+                         application config.
+  --backup-dir <dir>     Local directory for the backups
+                         (default: ${BACKUP_DEFAULT_DIR})
   -h, --help             Show this help
+
+Backup: before the installation, the settings directory of an existing
+installation is copied to this machine, because the installation removes it.
+After the installation the registered cards are merged back into the fresh
+card database. '--restore-config' also restores the configuration files. The
+music library is not part of the backup.
 
 Examples:
   $(basename "$0")                            # everything from .env
@@ -212,6 +250,32 @@ while [[ $# -gt 0 ]]; do
             SHOW_LOG="true"
             shift
             ;;
+        --no-backup)
+            BACKUP_ENABLE="false"
+            BACKUP_RESTORE="false"
+            BACKUP_CLI_SET="true"
+            RESTORE_CLI_SET="true"
+            shift
+            ;;
+        --no-restore)
+            BACKUP_RESTORE="false"
+            RESTORE_CLI_SET="true"
+            shift
+            ;;
+        --restore-config)
+            BACKUP_RESTORE_CONFIG="true"
+            RESTORE_CONFIG_CLI_SET="true"
+            shift
+            ;;
+        --backup-dir)
+            if [[ $# -lt 2 ]]; then
+                echo "ERROR: --backup-dir requires a directory." >&2
+                exit 2
+            fi
+            BACKUP_ROOT="$2"
+            BACKUP_DIR_CLI_SET="true"
+            shift 2
+            ;;
         -*)
             echo "ERROR: Unknown option: $1" >&2
             usage >&2
@@ -270,6 +334,11 @@ fi
 [[ "$SETUP_REBOOT" == "true" ]] && DO_REBOOT="true"
 [[ "$SETUP_VERIFY_HOST_KEY" == "true" ]] && VERIFY_HOST_KEY="true"
 [[ "$SETUP_SHOW_LOG" == "true" ]] && SHOW_LOG="true"
+
+# Backup settings: BACKUP, RESTORE, RESTORE_CONFIG and BACKUP_DIR from the
+# setup configuration. Values from the command line win over the file.
+backup_load_settings "$SETUP_CONFIG_FILE" \
+    "$BACKUP_CLI_SET" "$RESTORE_CLI_SET" "$RESTORE_CONFIG_CLI_SET" "$BACKUP_DIR_CLI_SET"
 
 # --- Validate arguments -------------------------------------------------------
 if [[ -z "$IP" || -z "$SSH_USER" ]]; then
@@ -588,6 +657,19 @@ print_banner() {
     echo " Reboot         : $([ "$DO_REBOOT" = "true" ] && echo "yes (after success)" || echo "no")"
     echo " Host key check : $([ "$VERIFY_HOST_KEY" = "true" ] && echo "yes (accept-new, ${KNOWN_HOSTS_FILE})" || echo "no (not verified)")"
     echo " Detailed log   : $([ "$SHOW_LOG" = "true" ] && echo "yes (live tail of INSTALL-<id>.log)" || echo "no")"
+    if [[ "$BACKUP_ENABLE" == "true" ]]; then
+        echo " Backup         : settings and cards of an existing installation"
+        echo "                  ${BACKUP_ROOT}"
+        if [[ "$BACKUP_RESTORE" != "true" ]]; then
+            echo " Restore        : none"
+        elif [[ "$BACKUP_RESTORE_CONFIG" == "true" ]]; then
+            echo " Restore        : cards and configuration files"
+        else
+            echo " Restore        : registered cards"
+        fi
+    else
+        echo " Backup         : disabled"
+    fi
     echo "---------------------------------------------------------------"
 }
 
@@ -652,6 +734,7 @@ jukebox_service_state() {
 }
 
 stop_jukebox_service() {
+    local note="${1:-The installer skips the reader registration while the service runs.}"
     local state
 
     state="$(jukebox_service_state)"
@@ -659,8 +742,8 @@ stop_jukebox_service() {
         return 0
     fi
 
-    echo ">>> Stopping the jukebox service of the existing installation"
-    echo "    The installer skips the reader registration while the service runs."
+    echo ">>> Stopping the jukebox service"
+    echo "    ${note}"
     if run_remote 'export XDG_RUNTIME_DIR="/run/user/$(id -u)"; systemctl --user stop jukebox-daemon'; then
         JUKEBOX_SERVICE_STOPPED="true"
         echo "    Stopped - the service is started again after the installation."
@@ -821,6 +904,143 @@ configure_ups3s_app() {
     return 0
 }
 
+# --- Backup and restore of the settings and the card database -----------------
+# The installation removes the directory of an existing installation, including
+# its card database and its configuration. The backup runs before that step and
+# keeps a copy on this machine; the restore merges the cards back afterwards.
+backup_existing_installation() {
+    echo ""
+    echo ">>> Backing up the settings and the cards of an existing installation"
+
+    if [[ "$BACKUP_ENABLE" != "true" ]]; then
+        echo "    Disabled."
+        BACKUP_STATUS="disabled"
+        return 0
+    fi
+
+    backup_prepare "$IP"
+    if ! backup_collect; then
+        echo "ERROR: The settings of the existing installation could not be backed up." >&2
+        echo "       Nothing was changed on the Pi. Fix the problem and run the script" >&2
+        echo "       again, or install without a backup with '--no-backup'." >&2
+        exit 1
+    fi
+
+    if [[ "$BACKUP_STATUS" == "created" ]]; then
+        echo "    directory : ${BACKUP_RUN_DIR}"
+        echo "    revision  : ${BACKUP_REVISION:-unknown}"
+        echo "    files     : ${BACKUP_FILE_COUNT} in ${BACKUP_APP_DIR}/${BACKUP_SETTINGS_DIR}"
+        echo "    cards     : ${BACKUP_CARD_COUNT} registered card(s)"
+        return 0
+    fi
+    if [[ "$BACKUP_STATUS" == "no existing installation" ]]; then
+        echo "    No existing installation on the Pi - nothing to back up."
+        return 0
+    fi
+
+    echo "ERROR: The settings of the existing installation could not be backed up (${BACKUP_STATUS})." >&2
+    echo "       Nothing was changed on the Pi. Fix the problem and run the script" >&2
+    echo "       again, or install without a backup with '--no-backup'." >&2
+    exit 1
+}
+
+# Re-applies the expander settings of the application config after the
+# configuration files were restored: the installer derived them from the
+# application config, and the restored files may carry older values.
+reapply_mcp23017_settings() {
+    local script result
+
+    if [[ "$BACKUP_RESTORE_CONFIG" != "true" ]]; then
+        return 0
+    fi
+    if ! mcp23017_load_settings "$CONFIG_FILE" > /dev/null 2>&1; then
+        return 0
+    fi
+    if [[ "$MCP23017_ENABLE" != "true" ]]; then
+        return 0
+    fi
+
+    script="$(cat <<'SCRIPT'
+#!/bin/bash
+bus="$1"
+address="$2"
+app="$HOME/RPi-Jukebox-RFID"
+helper="$app/installation/helpers/mcp23017_settings.py"
+
+if [ ! -f "$helper" ]; then
+    echo "helper=missing"
+    exit 0
+fi
+python="$app/.venv/bin/python"
+if [ ! -x "$python" ]; then
+    python=/usr/bin/python3
+fi
+if ! "$python" "$helper" module "$app/shared/settings/jukebox.yaml" > /dev/null 2>&1; then
+    echo "module=failed"
+    exit 0
+fi
+if ! "$python" "$helper" device "$app/shared/settings/mcp23017.yaml" "$bus" "$address" > /dev/null 2>&1; then
+    echo "device=failed"
+    exit 0
+fi
+echo "applied"
+SCRIPT
+)"
+
+    result="$(backup_run_remote_script "$script" "$MCP23017_BUS" "$MCP23017_ADDRESS")" || true
+    case "$result" in
+        applied)
+            echo "    expander  : ${MCP23017_ADDRESS} on I2C bus ${MCP23017_BUS} re-applied to the restored configuration"
+            ;;
+        helper=missing)
+            echo "    expander  : the installation has no helper to re-apply the settings; check them manually"
+            ;;
+        *)
+            echo "WARNING: The MCP23017 settings could not be re-applied to the restored configuration." >&2
+            ;;
+    esac
+    return 0
+}
+
+# Restores the card database (and, on request, the configuration files) after
+# the installation. The jukebox service is stopped during the restore: it
+# writes its card database back on exit, which would overwrite the restored
+# file.
+restore_backup() {
+    echo ""
+    echo ">>> Restoring the backup"
+
+    if [[ "$BACKUP_AVAILABLE" != "true" ]]; then
+        echo "    Nothing to restore (${BACKUP_STATUS})."
+        return 0
+    fi
+    if [[ "$BACKUP_RESTORE" != "true" ]]; then
+        RESTORE_CARDS_STATUS="disabled"
+        RESTORE_CONFIG_STATUS="disabled"
+        echo "    Disabled. The backup stays in ${BACKUP_RUN_DIR}."
+        return 0
+    fi
+
+    if [[ "$(jukebox_service_state)" == "active" ]]; then
+        stop_jukebox_service "The backup is restored while the service is stopped."
+    fi
+
+    if [[ "$BACKUP_RESTORE_CONFIG" == "true" ]]; then
+        backup_restore_config
+        echo "    configuration : ${RESTORE_CONFIG_STATUS} (${RESTORE_CONFIG_COUNT} file(s))"
+        reapply_mcp23017_settings
+    else
+        echo "    configuration : not restored (--restore-config enables this)"
+    fi
+
+    backup_restore_cards
+    echo "    cards         : ${RESTORE_CARDS_STATUS}"
+    if [[ "$RESTORE_CARDS_STATUS" == "restored" ]]; then
+        echo "                    ${RESTORE_CARD_COUNT} card(s) in the database, ${RESTORE_CARD_ADDED} added from the backup"
+    fi
+    return 0
+}
+
 # --- Check the RFID reader --------------------------------------------------------
 # Compares the RFID reader of the application config with the hardware on the Pi.
 # 'pre' runs before the installation, so a wrong reader module can still be
@@ -948,11 +1168,13 @@ check_source
 validate_mcp23017
 configure_ups3s
 stop_jukebox_service
+backup_existing_installation
 check_rfid_reader pre
 upload_config
 run_installer
 check_rfid_reader post
 check_mcp23017
+restore_backup
 configure_ups3s_app
 start_jukebox_service
 check_ups3s
@@ -977,6 +1199,25 @@ if [[ "${UPS3S_CHECK_WARNINGS:-0}" -gt 0 ]]; then
     echo "                  ${UPS3S_CHECK_WARNINGS} warning(s) - see the UPS check above"
 fi
 echo " Battery display: ${UPS3S_APP_STATUS:-not configured}"
+if [[ "$BACKUP_STATUS" == "created" ]]; then
+    echo " Backup         : ${BACKUP_RUN_DIR}"
+elif [[ "$BACKUP_STATUS" == "no existing installation" ]]; then
+    echo " Backup         : no existing installation"
+elif [[ "$BACKUP_STATUS" == "disabled" ]]; then
+    echo " Backup         : disabled"
+else
+    echo " Backup         : ${BACKUP_STATUS}"
+fi
+if [[ "$BACKUP_STATUS" == "created" ]]; then
+    if [[ "$RESTORE_CARDS_STATUS" == "restored" ]]; then
+        echo " Cards          : ${RESTORE_CARD_COUNT} card(s) in the database (${RESTORE_CARD_ADDED} from the backup)"
+    else
+        echo " Cards          : ${RESTORE_CARDS_STATUS}"
+    fi
+    if [[ "$BACKUP_RESTORE_CONFIG" == "true" ]]; then
+        echo " Configuration  : ${RESTORE_CONFIG_STATUS} (${RESTORE_CONFIG_COUNT} file(s))"
+    fi
+fi
 echo ""
 echo " Continue with the configuration:"
 echo "   https://github.com/${GIT_USER}/RPi-Jukebox-RFID/blob/${GIT_BRANCH}/documentation/builders/configuration.md"
