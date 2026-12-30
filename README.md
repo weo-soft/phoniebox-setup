@@ -88,15 +88,17 @@ script handles the complete flow:
 11. Check the reader configuration and the MCP23017
     — see [RFID reader check](#rfid-reader-check) and
     [I2C GPIO expander (MCP23017)](#i2c-gpio-expander-mcp23017)
-12. Merge the backed up cards into the fresh card database and, on request,
+12. Check the USB storage service and its status file when
+    `ENABLE_USB_STORAGE=true` — see [USB storage](#usb-storage)
+13. Merge the backed up cards into the fresh card database and, on request,
     restore the configuration files
     — see [Backup and restore](#backup-and-restore)
-13. Enable the battery display in the application configuration and restart
+14. Enable the battery display in the application configuration and restart
     the jukebox service
     — see [Battery display](#battery-display)
-14. Check the UPS 3S, the running monitor and the battery display
+15. Check the UPS 3S, the running monitor and the battery display
     — see [Waveshare UPS Module 3S](#waveshare-ups-module-3s-ina219)
-15. optionally: reboot the Raspberry Pi (`--reboot`)
+16. optionally: reboot the Raspberry Pi (`--reboot`)
 
 > The non-interactive mode skips the welcome and the final reboot prompts —
 > the caller is responsible for the reboot (hence the `--reboot` option).
@@ -371,6 +373,42 @@ Unknown names abort the script with a list of all supported values.
 The full list of options is documented under
 [`documentation/builders/installation.md` → „Non-Interactive Installation“](https://github.com/MiczFlor/RPi-Jukebox-RFID/blob/future3/main/documentation/builders/installation.md#non-interactive-installation)
 in the RPi-Jukebox-RFID repository.
+
+## USB storage
+
+`ENABLE_USB_STORAGE=true` is the default. The application installer then
+installs `phoniebox-usb-storage.service`, which mounts supported USB
+filesystems below the MPD music directory:
+
+```text
+<music_directory>/usb/<UUID>
+```
+
+Supported filesystems are vfat/FAT32, exFAT, ext4 and NTFS. The service mounts
+with `nosuid,nodev,noexec` and never formats, repairs or force-unmounts a
+medium. Root, boot and swap disks, including the disk of a USB boot system,
+are never mounted automatically. The Web App shows the connected media in the
+**USB Storage** settings section and offers safe eject; the media appear in
+the local library as `usb/<UUID>`.
+
+The setup script checks the service and the status file after the installation
+when the option is enabled. This check only warns. Set
+`ENABLE_USB_STORAGE=false` to leave the service uninstalled.
+
+An ext4 medium with foreign ownership is not writable by the jukebox user.
+The non-interactive wrapper never changes ownership. If needed, run the core
+installer interactively with the medium attached and confirm the ownership
+question for that medium. Later media are not changed automatically.
+
+Check the installed service on the Pi:
+
+```bash
+systemctl status phoniebox-usb-storage.service
+cat /run/phoniebox-usb-storage.json
+```
+
+Docker does not support USB passthrough; the service reports the storage as
+unavailable there.
 
 ## I2C GPIO expander (MCP23017)
 

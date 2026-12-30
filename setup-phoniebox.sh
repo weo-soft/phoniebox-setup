@@ -1158,6 +1158,35 @@ reboot_pi() {
     fi
 }
 
+# The USB storage service is installed by the application installer. This check
+# is informational: a missing service never fails the installation.
+check_usb_storage() {
+    local enabled service_state status_state
+
+    enabled="$(get_config_value ENABLE_USB_STORAGE)"
+    if [[ -z "${enabled}" ]]; then
+        enabled="true"
+    fi
+    if [[ "${enabled}" != "true" ]]; then
+        echo ">>> USB storage: disabled in the configuration, skipping the check"
+        USB_STORAGE_CHECK_STATUS="disabled"
+        return 0
+    fi
+
+    echo ">>> Checking the USB storage service ..."
+    service_state="$(run_remote 'systemctl is-active phoniebox-usb-storage.service 2>/dev/null || true')"
+    status_state="$(run_remote 'test -r /run/phoniebox-usb-storage.json && echo readable || echo missing')"
+    if [[ "${service_state}" == "active" && "${status_state}" == "readable" ]]; then
+        echo "    Service active, status file readable."
+        USB_STORAGE_CHECK_STATUS="active"
+    else
+        echo "WARNING: USB storage service is '${service_state}', status file is ${status_state}." >&2
+        echo "         Check on the Pi: systemctl status phoniebox-usb-storage.service" >&2
+        USB_STORAGE_CHECK_STATUS="warning"
+    fi
+    return 0
+}
+
 # =============================================================================
 # Main flow
 # =============================================================================
@@ -1173,6 +1202,7 @@ check_rfid_reader pre
 upload_config
 run_installer
 check_rfid_reader post
+check_usb_storage
 check_mcp23017
 restore_backup
 configure_ups3s_app
@@ -1198,6 +1228,7 @@ echo " UPS 3S         : ${UPS3S_CHECK_STATUS:-not checked}"
 if [[ "${UPS3S_CHECK_WARNINGS:-0}" -gt 0 ]]; then
     echo "                  ${UPS3S_CHECK_WARNINGS} warning(s) - see the UPS check above"
 fi
+echo " USB storage    : ${USB_STORAGE_CHECK_STATUS:-not checked}"
 echo " Battery display: ${UPS3S_APP_STATUS:-not configured}"
 if [[ "$BACKUP_STATUS" == "created" ]]; then
     echo " Backup         : ${BACKUP_RUN_DIR}"

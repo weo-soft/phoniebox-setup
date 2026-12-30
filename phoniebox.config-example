@@ -133,6 +133,11 @@ UPS3S_INTERVAL=10
 # -----------------------------------------------------------------------------
 ENABLE_SAMBA=false
 ENABLE_WEBAPP=true
+# Mount USB drives automatically below the MPD music directory. The core
+# installer installs and starts phoniebox-usb-storage.service. Supported
+# filesystems: vfat/FAT32, exFAT, ext4 and NTFS. The service never formats,
+# repairs or force-unmounts a medium. Docker does not support USB passthrough.
+ENABLE_USB_STORAGE=true
 
 # Which precompiled WebApp bundle to download:
 #   release-only (default) — the exact-commit RELEASE bundle; only works with
