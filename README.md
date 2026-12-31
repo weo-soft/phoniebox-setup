@@ -8,31 +8,37 @@ on a Raspberry Pi — fully automated over SSH, without prompts.
 | `setup-phoniebox.sh` | Installation script (run on **your own machine**) |
 | `rfid_reader.sh` | Reader names and the RFID reader check |
 | `mcp23017.sh` | MCP23017 settings, validation and the expander check |
+| `powerblock.sh` | PowerBlock driver installation, status, boot configuration and reboot detection (sourced by both scripts) |
+| `jellyfin.sh` | Jellyfin settings, validation, optional offline configuration and the installation check (sourced by both scripts) |
 | `ups3s.sh` | Waveshare UPS Module 3S settings, the monitor check, the remote installer call and the battery block of the application configuration |
 | `ups3s_install.sh` | Root script that installs the UPS monitor service and enables I2C on the Pi |
 | `ups3s_monitor.py` | Userspace INA219 reader for the UPS; runs as the `ups3s-monitor` service |
 | `backup.sh` | Backup and restore of the application settings and the RFID card database (sourced by both scripts) |
 | `.env` | **Script configuration** — SSH connection data (`PI_HOST`, `SSH_USER`, `SSH_PASSWORD`) and the optional GitHub source URL (`SOURCE_URL`). Contains credentials, **never uploaded to the Pi**, **never committed to git** (see `.gitignore`). Create it from `.env-example`. |
 | `.env-example` | **Template** for `.env` with example values. Copy it and fill in your values: `cp .env-example .env && chmod 600 .env`. |
-| `phoniebox.config` | **Application configuration** — all non-interactive installer options (`GIT_USER`, `GIT_BRANCH`, `ENABLE_*`, ...). This is the file transferred to the installer. |
+| `phoniebox.config` | **Application configuration** — all non-interactive installer options (`GIT_USER`, `GIT_BRANCH`, `ENABLE_*`, ...), the PowerBlock switch and the Jellyfin settings including the offline target. This is the file transferred to the installer and can contain the Jellyfin password; keep it private (`chmod 600`). |
 | `phoniebox.config-example` | **Template** for `phoniebox.config` with example values. Copy it and fill in your values: `cp phoniebox.config-example phoniebox.config`. |
 
 ## Configuration separation
 
-The configuration is split into two files so that credentials never leak into
-the installation process:
+The configuration is split into two files. SSH credentials stay on this
+machine; the application config is uploaded and can contain the Jellyfin
+password:
 
 | | `.env` | `phoniebox.config` |
 | --- | --- | --- |
-| Contents | SSH connection (`PI_HOST`, `SSH_USER`, `SSH_PASSWORD`), source URL (`SOURCE_URL`), optional `APP_CONFIG`/`REBOOT`/`VERIFY_HOST_KEY`/`SHOW_LOG` and the backup settings (`BACKUP`, `RESTORE`, `RESTORE_CONFIG`, `BACKUP_DIR`) | Installer options: `GIT_USER`, `GIT_BRANCH`, `ENABLE_STATIC_IP`, `RFID_READER_MODULE`, ... |
+| Contents | SSH connection (`PI_HOST`, `SSH_USER`, `SSH_PASSWORD`), source URL (`SOURCE_URL`), optional `APP_CONFIG`/`REBOOT`/`VERIFY_HOST_KEY`/`SHOW_LOG` and the backup settings (`BACKUP`, `RESTORE`, `RESTORE_CONFIG`, `BACKUP_DIR`) | Installer options (`GIT_USER`, `GIT_BRANCH`, `ENABLE_STATIC_IP`, `RFID_READER_MODULE`, ...), the PowerBlock switch (`ENABLE_POWERBLOCK`), the Jellyfin settings and the setup-only Jellyfin offline options (`JELLYFIN_OFFLINE_TARGET`, `JELLYFIN_OFFLINE_AUTO_SYNC`) |
 | Transferred to the Pi? | **Never** | Yes (as `/tmp/install_config.env`) |
-| Security | Keep private: `chmod 600 .env`; listed in `.gitignore` (use `.env-example` as template) | Must not contain SSH credentials |
+| Security | Keep private: `chmod 600 .env`; listed in `.gitignore` (use `.env-example` as template) | Must not contain SSH credentials. May contain the Jellyfin password; keep it private (`chmod 600`) |
 
 The script enforces this: it aborts if the application config contains
 credential keys (`SSH_PASSWORD`/`SSH_USER`/`PI_HOST`/...), and it warns if
-`.env` is readable by other users. The SSH password is passed to
-`sshpass` via an environment variable — not via the command line, so it is
-not visible in the process list.
+`.env` or a `phoniebox.config` with a Jellyfin password is readable by other
+users. The SSH password is passed to `sshpass` via an environment variable —
+not via the command line, so it is not visible in the process list. The
+Jellyfin password is transferred to the Pi and stored there in the owner-only
+secret store. The temporary `/tmp/install_config.env` on the Pi is created with
+mode 600 and removed when the setup script exits.
 
 ## SSH host key handling
 
@@ -63,42 +69,52 @@ script handles the complete flow:
 
 1. Establish an SSH connection to the Pi (IP, user, password from
    `.env` or command line)
-2. Run pre-flight checks on the Pi (OS, architecture, `python3`, `wget`, `apt-get`)
+2. Run pre-flight checks on the Pi (OS, architecture, `python3`, `wget`, `curl`,
+   `apt-get`)
 3. Verify the installation source: `installation/install-jukebox.sh` is fetched
    from `raw.githubusercontent.com` on the Pi, and a branch that does not exist
    aborts here — see [Setting the source](#setting-the-source-repobranch)
 4. Validate the MCP23017 settings when `ENABLE_MCP23017=true`; the
    application installer sets up the expander
    — see [I2C GPIO expander (MCP23017)](#i2c-gpio-expander-mcp23017)
-5. Install the Waveshare UPS Module 3S monitor when `ENABLE_UPS3S=true`
+5. Validate the Jellyfin settings when `ENABLE_JELLYFIN=true`
+   — see [Jellyfin](#jellyfin)
+6. Install the PowerBlock driver when `ENABLE_POWERBLOCK=true`
+   — see [PowerBlock](#powerblock)
+7. Install the Waveshare UPS Module 3S monitor when `ENABLE_UPS3S=true`
    — see [Waveshare UPS Module 3S](#waveshare-ups-module-3s-ina219)
-6. Stop the jukebox service of an existing installation — it makes the installer
+8. Stop the jukebox service of an existing installation — it makes the installer
    skip the reader registration, see
    [Installation over an existing installation](#installation-over-an-existing-installation)
-7. Back up the settings and the RFID card database of the existing installation
+9. Back up the settings and the RFID card database of the existing installation
    on this machine — see [Backup and restore](#backup-and-restore)
-8. Check the configured RFID reader against the hardware on the Pi
+10. Check the configured RFID reader against the hardware on the Pi
    — see [RFID reader check](#rfid-reader-check)
-9. Upload `phoniebox.config` to `/tmp/install_config.env` on the Pi
+11. Upload `phoniebox.config` to `/tmp/install_config.env` on the Pi
    (the resolved source `GIT_USER`/`GIT_BRANCH` is written into the uploaded
    file — see [Setting the source](#setting-the-source-repobranch))
-10. Download `install-jukebox.sh` and run it non-interactively with `--config`
+12. Download `install-jukebox.sh` and run it non-interactively with `--config`
     (output is streamed live, including the path of the installation log
     `INSTALLATION_LOGFILE=...`)
-11. Check the reader configuration and the MCP23017
+13. Check the reader configuration and the MCP23017
     — see [RFID reader check](#rfid-reader-check) and
     [I2C GPIO expander (MCP23017)](#i2c-gpio-expander-mcp23017)
-12. Check the USB storage service and its status file when
+14. Check the USB storage service and its status file when
     `ENABLE_USB_STORAGE=true` — see [USB storage](#usb-storage)
-13. Merge the backed up cards into the fresh card database and, on request,
+15. Merge the backed up cards into the fresh card database and, on request,
     restore the configuration files
     — see [Backup and restore](#backup-and-restore)
-14. Enable the battery display in the application configuration and restart
+16. Enable the battery display in the application configuration and restart
     the jukebox service
     — see [Battery display](#battery-display)
-15. Check the UPS 3S, the running monitor and the battery display
+17. Apply `JELLYFIN_OFFLINE_TARGET` and `JELLYFIN_OFFLINE_AUTO_SYNC` when
+    configured — see [Jellyfin](#jellyfin)
+18. Start the jukebox service again if it was stopped and check the Jellyfin
+    configuration and the secret store
+    — see [Jellyfin](#jellyfin)
+19. Check the UPS 3S, the running monitor and the battery display
     — see [Waveshare UPS Module 3S](#waveshare-ups-module-3s-ina219)
-16. optionally: reboot the Raspberry Pi (`--reboot`)
+20. optionally: reboot the Raspberry Pi (`--reboot`)
 
 > The non-interactive mode skips the welcome and the final reboot prompts —
 > the caller is responsible for the reboot (hence the `--reboot` option).
@@ -109,6 +125,7 @@ script handles the complete flow:
 
 - Raspberry Pi OS Lite (Debian-based, `apt-get` present)
 - SSH enabled (e.g. preconfigured with the Raspberry Pi Imager)
+- `python3`, `wget` and `curl` for the installer and the PowerBlock driver
 
 **On the machine that runs the installation:**
 
@@ -174,6 +191,10 @@ Then simply run:
 | `--no-restore` | Back up the existing installation, but do not restore the registered cards (or `RESTORE=false` in `.env`). |
 | `--restore-config` | Also restore the configuration files of the backup after the installation (or `RESTORE_CONFIG=true` in `.env`). See [Backup and restore](#backup-and-restore). |
 | `--backup-dir <dir>` | Local directory for the backups (or `BACKUP_DIR=<dir>` in `.env`; default: `backups/` next to the script). |
+| `--powerblock` | Install the PowerBlock driver for this run, overriding `ENABLE_POWERBLOCK=false` in `phoniebox.config`. |
+| `--no-powerblock` | Skip the PowerBlock driver installation, overriding `ENABLE_POWERBLOCK=true`. |
+| `--keep-powerblock` | Leave an installed PowerBlock driver untouched. |
+| `--powerblock-url <url>` | Installer script used for the PowerBlock driver (default: the official petRockBlock installer). |
 | `-h, --help` | Show help |
 
 Command line arguments override the values from `.env`.
@@ -295,6 +316,11 @@ back up and nothing to restore.
   from `phoniebox.config` after the restore, when `ENABLE_MCP23017=true`.
 - The battery display block is written again after the restore, when
   `ENABLE_UPS3S=true`.
+- For an enabled Jellyfin, the connection values (enabled state, host,
+  username and a configured fallback) are re-applied after the restore. A
+  legacy password in the restored YAML is removed; the password remains in the
+  secret store. The offline target and auto-sync values are applied from
+  `phoniebox.config` afterwards when they are set.
 - The configuration the installer wrote is kept as
   `~/RPi-Jukebox-RFID/shared/settings.pre-restore.tar.gz` on the Pi.
 
@@ -364,11 +390,18 @@ RFID_READER_MODULE="MFRC522 via SPI"
 > `rc522_spi`) never contain spaces and never need quotes.
 
 Unknown names abort the script with a list of all supported values.
+
 - **`RFID_READER_PARAMS`** — only needed if the reader cannot determine a
   unique configuration automatically (e.g. `"spi_ce=0;pin_irq=24"` for
   `rc522_spi`). Values containing `;` or spaces must be quoted.
 - **`ENABLE_STATIC_IP`** — set to `false` so the Pi's existing network
   configuration (and thus the SSH connection) stays untouched.
+- **`ENABLE_POWERBLOCK`** — install the PowerBlock driver; see
+  [PowerBlock](#powerblock).
+- **Jellyfin** — `ENABLE_JELLYFIN`, `JELLYFIN_HOST`, `JELLYFIN_FALLBACK_HOST`,
+  `JELLYFIN_USERNAME` and `JELLYFIN_PASSWORD` configure the player backend;
+  `JELLYFIN_OFFLINE_TARGET` and `JELLYFIN_OFFLINE_AUTO_SYNC` are applied after
+  the installation. See [Jellyfin](#jellyfin).
 
 The full list of options is documented under
 [`documentation/builders/installation.md` → „Non-Interactive Installation“](https://github.com/MiczFlor/RPi-Jukebox-RFID/blob/future3/main/documentation/builders/installation.md#non-interactive-installation)
@@ -563,6 +596,43 @@ free for other hardware. Repeated installer runs keep exactly one block.
 `/dev/i2c-*` for `i2c-tools` and userspace libraries. The kernel driver itself
 only needs the I2C controller.
 
+## PowerBlock
+
+The [petRockBlock PowerBlock](https://www.petrockblock.com/powerblock-getting-started/)
+is a power button board for the Raspberry Pi. Its driver uses BCM GPIO 17 for
+the running status signal and BCM GPIO 18 for the power button; it has no I²C
+address and therefore does not conflict with the MCP23017 or the UPS 3S.
+
+Set `ENABLE_POWERBLOCK=true` in `phoniebox.config` when the board is attached.
+The setup script validates the switch, installs the official driver with the
+upstream installer and enables its boot service. `--powerblock` and
+`--no-powerblock` override the configured value for one run;
+`--keep-powerblock` leaves an installed driver untouched and `--powerblock-url`
+selects a different installer. The pin configuration
+`/etc/powerblockconfig.cfg` is kept when an existing installation is replaced.
+An incomplete or duplicate installation is repaired before the current driver
+is installed.
+
+The driver sets the status pin high while it runs. It stops the service in
+runlevel 6, so a software reboot also releases the power latch and the
+PowerBlock switches the Pi off. The setup detects an installed driver and
+turns its final `--reboot` into a shutdown with a note to start the Pi again
+with the power button. Start it again with that button, or briefly disconnect
+and reconnect the power supply.
+
+The official installer adds `usb_max_current_enable=1` to the boot
+configuration. On current Raspberry Pi OS images `/boot/config.txt` only points
+to `/boot/firmware/config.txt`, so the shared helper moves the setting to the
+file the firmware actually reads. The setting raises the USB current limit on
+Raspberry Pi 5, 500 and 500+ and has no effect on a Raspberry Pi 4.
+
+Check the installed driver on the Pi:
+
+```bash
+systemctl status powerblock
+cat /etc/powerblockconfig.cfg
+```
+
 ## Waveshare UPS Module 3S (INA219)
 
 The [Waveshare UPS Module 3S](https://www.waveshare.com/wiki/UPS_Module_3S)
@@ -655,6 +725,44 @@ UPS 3S 5V output -> PowerBlock 5V input -> Raspberry Pi
 
 The UPS 3.3 V output (300 mA) is for small accessories; do not use it to
 backfeed the Pi's 3.3 V rail. The PowerBlock's GPIO17/18 stay free.
+
+## Jellyfin
+
+Set `ENABLE_JELLYFIN=true` together with `JELLYFIN_HOST`, `JELLYFIN_USERNAME`
+and `JELLYFIN_PASSWORD` in `phoniebox.config`. `JELLYFIN_FALLBACK_HOST` names an
+optional second address of the same Jellyfin server. The setup validates the
+values before it changes the Pi. The official installer writes the Jellyfin
+block, moves the password into the owner-only secret store
+`shared/secrets/jellyfin.json` and removes it from `jukebox.yaml`.
+
+The password is part of `phoniebox.config`, which is transferred to the Pi.
+Keep that file private with `chmod 600`; it is listed in `.gitignore` and must
+never be committed.
+
+The post-install check reads the installed `jukebox.yaml` and the secret store.
+It verifies that Jellyfin is enabled, that host, fallback and username match
+the configuration, that the password is not in `jukebox.yaml`, that the secret
+file has mode 600 and that the optional offline values match. It does not
+contact the Jellyfin server; use the connection test in the Web App to test
+the server and the login.
+
+Jellyfin offline storage can be preselected with two setup-only options:
+
+```text
+JELLYFIN_OFFLINE_TARGET=internal
+JELLYFIN_OFFLINE_TARGET=usb:<filesystem-uuid>
+JELLYFIN_OFFLINE_AUTO_SYNC=false
+```
+
+They are not options of the upstream non-interactive installer. The setup
+script applies them to the installed `jukebox.yaml` with the application venv
+and restarts the jukebox service. An empty `JELLYFIN_OFFLINE_TARGET` leaves the
+installer default (`internal`). The target is only written to the
+configuration; the setup does not move existing offline data between targets.
+If an existing installation should change its target and keep its downloads,
+use the migration in **Settings → Jellyfin offline** or configure the target
+there directly. A USB target that is not mounted stays unavailable until the
+medium is connected; its files remain on the medium.
 
 ## RFID reader check
 

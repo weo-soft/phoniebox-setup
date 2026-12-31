@@ -14,7 +14,9 @@
 #
 # NOTE: This file is transferred to the Pi — it must NOT contain any SSH
 # credentials or other connection data. The script's own settings (SSH
-# connection, source URL) live in .env, which is never uploaded.
+# connection, source URL) live in .env, which is never uploaded. A Jellyfin
+# password in this file is transferred to the Pi as well; keep the file private
+# (chmod 600).
 #
 # The format is a flat KEY=VALUE list (no YAML) — the file is loaded by the
 # installer via `source`. Quoted values are allowed (e.g.
@@ -129,6 +131,17 @@ UPS3S_I2C_ADDRESS=0x41
 UPS3S_INTERVAL=10
 
 # -----------------------------------------------------------------------------
+# PowerBlock
+# -----------------------------------------------------------------------------
+# Set ENABLE_POWERBLOCK=true when the petRockBlock PowerBlock is attached. The
+# setup installs the official driver and keeps the local pin configuration
+# /etc/powerblockconfig.cfg when it reinstalls the driver. The board uses GPIO
+# 17 (status) and GPIO 18 (power button); --no-powerblock skips the step.
+# A software reboot with an installed PowerBlock releases the power latch and
+# switches the Pi off; start it again with the power button.
+ENABLE_POWERBLOCK=false
+
+# -----------------------------------------------------------------------------
 # Services
 # -----------------------------------------------------------------------------
 ENABLE_SAMBA=false
@@ -149,6 +162,27 @@ ENABLE_USB_STORAGE=true
 # bundle only works with the upstream release branch.
 ENABLE_WEBAPP_PROD_DOWNLOAD=release-only
 ENABLE_KIOSK_MODE=true
+
+# -----------------------------------------------------------------------------
+# Jellyfin (optional)
+# -----------------------------------------------------------------------------
+# Set ENABLE_JELLYFIN=true and provide the server URL and a Jellyfin user with
+# access to the music library. The installer stores the password in the
+# owner-only secret store and removes it from jukebox.yaml. JELLYFIN_FALLBACK_HOST
+# names an optional second address for the same server; leave it empty to use
+# the preferred address only.
+ENABLE_JELLYFIN=false
+JELLYFIN_HOST="http://jellyfin.local:8096"
+JELLYFIN_FALLBACK_HOST=""
+JELLYFIN_USERNAME=""
+JELLYFIN_PASSWORD=""
+
+# Optional Jellyfin offline storage. These two settings are applied by the
+# setup script after the application installation; they are not part of the
+# upstream installer's non-interactive options. Leave the target empty for the
+# installer default (internal), or use "internal" or "usb:<filesystem-uuid>".
+JELLYFIN_OFFLINE_TARGET=""
+JELLYFIN_OFFLINE_AUTO_SYNC=false
 
 # -----------------------------------------------------------------------------
 # Audio

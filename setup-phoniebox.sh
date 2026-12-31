@@ -9,24 +9,28 @@
 # non-interactive mode: all options are passed via a flat KEY=VALUE config
 # file (--config <file>). This script handles the complete flow:
 #   1. Establish an SSH connection to the Pi (IP, user, password)
-#   2. Run pre-flight checks on the Pi (OS, architecture, python3, wget, apt)
+#   2. Run pre-flight checks on the Pi (OS, architecture, python3, wget, curl, apt)
 #   3. Verify the installation source (raw.githubusercontent.com)
 #   4. Validate the MCP23017 settings (the application installer sets it up)
-#   5. Configure the Waveshare UPS Module 3S (INA219) monitor when it is enabled
-#   6. Stop the jukebox service of an existing installation (it makes the
+#   5. Validate the Jellyfin settings when Jellyfin is enabled
+#   6. Install the PowerBlock driver when ENABLE_POWERBLOCK=true
+#   7. Configure the Waveshare UPS Module 3S (INA219) monitor when it is enabled
+#   8. Stop the jukebox service of an existing installation (it makes the
 #      installer skip the reader registration)
-#   7. Back up the settings and the RFID card database of the existing
+#   9. Back up the settings and the RFID card database of the existing
 #      installation on this machine
-#   8. Check the configured RFID reader against the hardware on the Pi
-#   9. Upload the application config to /tmp/install_config.env
-#  10. Download install-jukebox.sh and run it non-interactively with --config
-#  11. Check the reader configuration and the MCP23017
-#  12. Merge the backed up cards into the fresh card database and, on request,
+#  10. Check the configured RFID reader against the hardware on the Pi
+#  11. Upload the application config to /tmp/install_config.env
+#  12. Download install-jukebox.sh and run it non-interactively with --config
+#  13. Check the reader configuration and the MCP23017
+#  14. Merge the backed up cards into the fresh card database and, on request,
 #      restore the configuration files
-#  13. Enable the battery display in the application configuration and restart
-#      the jukebox service so it loads the new settings
-#  14. Check the UPS 3S, the running monitor and the battery display
-#  15. optionally: reboot the Raspberry Pi (--reboot)
+#  15. Enable the battery display in the application configuration
+#  16. Apply the Jellyfin offline settings and restart the jukebox service
+#  17. Check the Jellyfin configuration, the UPS 3S, its monitor and the battery
+#      display
+#  18. optionally: reboot the Raspberry Pi (--reboot); a detected PowerBlock
+#      turns this into a shutdown
 #
 # Configuration is split into two files:
 #   - .env               the script's OWN settings: SSH connection data
@@ -34,8 +38,10 @@
 #                        GitHub source URL (SOURCE_URL). This file contains
 #                        credentials and is NEVER uploaded to the Pi.
 #   - phoniebox.config   the APPLICATION config: all installer options
-#                        (GIT_USER, GIT_BRANCH, ENABLE_*, ...). Only this
-#                        file is transferred to the installer on the Pi.
+#                        (GIT_USER, GIT_BRANCH, ENABLE_*, ...), the PowerBlock
+#                        switch and the Jellyfin settings. It can contain the
+#                        Jellyfin password and is transferred to the installer
+#                        on the Pi; keep it private.
 #
 # Command line arguments override values from .env.
 #
@@ -76,6 +82,24 @@ fi
 # shellcheck source=/dev/null
 source "$UPS3S_HELPER"
 
+# PowerBlock driver installation and status
+POWERBLOCK_HELPER="${SCRIPT_DIR}/powerblock.sh"
+if [[ ! -f "$POWERBLOCK_HELPER" ]]; then
+    echo "ERROR: PowerBlock helper not found: $POWERBLOCK_HELPER" >&2
+    exit 1
+fi
+# shellcheck source=/dev/null
+source "$POWERBLOCK_HELPER"
+
+# Jellyfin settings, validation and installation check
+JELLYFIN_HELPER="${SCRIPT_DIR}/jellyfin.sh"
+if [[ ! -f "$JELLYFIN_HELPER" ]]; then
+    echo "ERROR: Jellyfin helper not found: $JELLYFIN_HELPER" >&2
+    exit 1
+fi
+# shellcheck source=/dev/null
+source "$JELLYFIN_HELPER"
+
 # Backup and restore of the settings and the RFID card database
 BACKUP_HELPER="${SCRIPT_DIR}/backup.sh"
 if [[ ! -f "$BACKUP_HELPER" ]]; then
@@ -108,6 +132,32 @@ BACKUP_CLI_SET="false"
 RESTORE_CLI_SET="false"
 RESTORE_CONFIG_CLI_SET="false"
 BACKUP_DIR_CLI_SET="false"
+POWERBLOCK_CLI_SET="false"
+INSTALL_POWERBLOCK="false"
+EFFECTIVE_CONFIG=""
+REMOTE_INSTALL_CONFIG_UPLOADED="false"
+
+# Removes the temporary local config and the uploaded config on the Pi. The
+# uploaded file can contain the Jellyfin password and must not survive with
+# readable permissions. A stopped jukebox service is started again.
+cleanup_setup() {
+    local status=$?
+
+    if [[ -n "${EFFECTIVE_CONFIG:-}" ]]; then
+        rm -f "${EFFECTIVE_CONFIG}" || true
+    fi
+    if [[ "${REMOTE_INSTALL_CONFIG_UPLOADED:-false}" == "true" ]]; then
+        if declare -F run_remote > /dev/null 2>&1; then
+            run_remote 'rm -f /tmp/install_config.env' > /dev/null 2>&1 || true
+        fi
+    fi
+    if declare -F start_jukebox_service > /dev/null 2>&1; then
+        start_jukebox_service || true
+    fi
+    return "${status}"
+}
+
+trap cleanup_setup EXIT
 
 usage() {
     cat <<EOF
@@ -163,6 +213,11 @@ Options:
                          application config.
   --backup-dir <dir>     Local directory for the backups
                          (default: ${BACKUP_DEFAULT_DIR})
+  --powerblock           Install the PowerBlock driver for this run
+  --no-powerblock        Skip the PowerBlock driver installation
+  --keep-powerblock      Leave an installed PowerBlock driver untouched
+  --powerblock-url <url> Installer script used for the PowerBlock driver
+                         (default: ${DEFAULT_POWERBLOCK_URL})
   -h, --help             Show this help
 
 Backup: before the installation, the settings directory of an existing
@@ -184,11 +239,24 @@ through, so the installer enables I2C, adds the device-tree overlay "mcp23017"
 PowerBlock uses GPIO 17/18 and has no I2C address, so both boards can share the
 40-pin header.
 
+PowerBlock: the driver is installed when ENABLE_POWERBLOCK=true in the
+application config; --powerblock and --no-powerblock override that value for
+one run. The driver uses GPIO 17 for the running status and GPIO 18 for the
+power button. On a box with a PowerBlock the shutdown releases the power
+latch, so a software reboot also switches the power off.
+
 UPS 3S: the Waveshare module's INA219 is read by a monitor service when
 ENABLE_UPS3S=true (address 0x41 on I2C bus 1). It also uses only the I2C bus,
 not a free GPIO line. The service writes /run/ups3s/status.json; the setup
 enables the battery plugin of the application on that file, so the Web App
 shows the charge level and the application evaluates the thresholds.
+
+Jellyfin: ENABLE_JELLYFIN=true together with JELLYFIN_HOST, JELLYFIN_USERNAME
+and JELLYFIN_PASSWORD configures the player backend. JELLYFIN_FALLBACK_HOST
+names an optional second address. The password is stored by the application
+installer in the owner-only secret store. JELLYFIN_OFFLINE_TARGET
+(internal or usb:<uuid>) and JELLYFIN_OFFLINE_AUTO_SYNC are applied after the
+installation by this setup script.
 
 Security: keep .env private (chmod 600). Prefer storing the
 password there instead of passing it on the command line.
@@ -274,6 +342,28 @@ while [[ $# -gt 0 ]]; do
             fi
             BACKUP_ROOT="$2"
             BACKUP_DIR_CLI_SET="true"
+            shift 2
+            ;;
+        --powerblock)
+            INSTALL_POWERBLOCK="true"
+            POWERBLOCK_CLI_SET="true"
+            shift
+            ;;
+        --no-powerblock)
+            INSTALL_POWERBLOCK="false"
+            POWERBLOCK_CLI_SET="true"
+            shift
+            ;;
+        --keep-powerblock)
+            KEEP_POWERBLOCK="true"
+            shift
+            ;;
+        --powerblock-url)
+            if [[ $# -lt 2 ]]; then
+                echo "ERROR: --powerblock-url requires a URL." >&2
+                exit 2
+            fi
+            POWERBLOCK_URL="$2"
             shift 2
             ;;
         -*)
@@ -489,7 +579,6 @@ INSTALLER_URL="https://raw.githubusercontent.com/${GIT_USER}/RPi-Jukebox-RFID/${
 # the application config goes into this file; the setup config (with
 # credentials) never does.
 EFFECTIVE_CONFIG="$(mktemp /tmp/install_config.XXXXXX.env)"
-trap 'rm -f "$EFFECTIVE_CONFIG"' EXIT
 
 build_effective_config() {
     local rfid_module enable_rfid resolved_module=""
@@ -508,12 +597,13 @@ build_effective_config() {
         exit 1
     fi
 
-    # The reader module and the UPS 3S keys are handled by this script and are
-    # not options of the upstream installer. ENABLE_MCP23017, MCP23017_ADDRESS
-    # and MCP23017_I2C_BUS are passed through: the installer enables I2C, adds
-    # the overlay and creates the application settings.
+    # The reader module, the UPS 3S keys, the PowerBlock switch and the
+    # Jellyfin offline options are handled by this script and are not options
+    # of the upstream installer. ENABLE_MCP23017, MCP23017_ADDRESS and
+    # MCP23017_I2C_BUS are passed through: the installer enables I2C, adds the
+    # overlay and creates the application settings.
     # shellcheck disable=SC2016
-    grep -v -E '^[[:space:]]*(GIT_USER|GIT_BRANCH|SOURCE_URL|RFID_READER_MODULE|ENABLE_UPS3S|UPS3S_[A-Z0-9_]+)=' \
+    grep -v -E '^[[:space:]]*(GIT_USER|GIT_BRANCH|SOURCE_URL|RFID_READER_MODULE|ENABLE_UPS3S|UPS3S_[A-Z0-9_]+|ENABLE_POWERBLOCK|JELLYFIN_OFFLINE_[A-Z0-9_]+)=' \
         "$CONFIG_FILE" > "$EFFECTIVE_CONFIG" || true
 
     if [[ -n "$rfid_module" ]]; then
@@ -549,6 +639,16 @@ if [[ -f "$SETUP_CONFIG_FILE" && -n "$PASSWORD" ]]; then
     if [[ -n "$perm" && "$perm" != "600" && "$perm" != "400" && "$perm" != "000" ]]; then
         echo "WARNING: $SETUP_CONFIG_FILE contains credentials but is not restricted" >&2
         echo "         (mode $perm). Consider: chmod 600 $SETUP_CONFIG_FILE" >&2
+    fi
+fi
+
+# The application config can contain the Jellyfin password. It is uploaded to
+# the Pi and is listed in .gitignore; keep it private as well.
+if [[ -n "$(get_config_value JELLYFIN_PASSWORD)" ]]; then
+    perm="$(stat -c '%a' "$CONFIG_FILE" 2>/dev/null || true)"
+    if [[ -n "$perm" && "$perm" != "600" && "$perm" != "400" && "$perm" != "000" ]]; then
+        echo "WARNING: $CONFIG_FILE contains a Jellyfin password but is not" >&2
+        echo "         restricted (mode $perm). Consider: chmod 600 $CONFIG_FILE" >&2
     fi
 fi
 
@@ -654,6 +754,18 @@ print_banner() {
     else
         echo " UPS 3S         : disabled"
     fi
+    if [[ "$INSTALL_POWERBLOCK" == "true" && "$KEEP_POWERBLOCK" == "true" ]]; then
+        echo " PowerBlock     : install (keep an existing driver)"
+    elif [[ "$INSTALL_POWERBLOCK" == "true" ]]; then
+        echo " PowerBlock     : install (replace an existing driver)"
+    else
+        echo " PowerBlock     : disabled"
+    fi
+    if [[ "$JELLYFIN_ENABLE" == "true" ]]; then
+        echo " Jellyfin       : ${JELLYFIN_HOST}"
+    else
+        echo " Jellyfin       : disabled"
+    fi
     echo " Reboot         : $([ "$DO_REBOOT" = "true" ] && echo "yes (after success)" || echo "no")"
     echo " Host key check : $([ "$VERIFY_HOST_KEY" = "true" ] && echo "yes (accept-new, ${KNOWN_HOSTS_FILE})" || echo "no (not verified)")"
     echo " Detailed log   : $([ "$SHOW_LOG" = "true" ] && echo "yes (live tail of INSTALL-<id>.log)" || echo "no")"
@@ -710,6 +822,11 @@ preflight() {
             echo "wget           : present"
         else
             echo "wget           : MISSING"
+        fi
+        if command -v curl >/dev/null 2>&1; then
+            echo "curl           : present"
+        else
+            echo "curl           : MISSING"
         fi
         if command -v apt-get >/dev/null 2>&1; then
             echo "apt-get        : present (Debian/Raspberry Pi OS OK)"
@@ -771,10 +888,6 @@ start_jukebox_service() {
     fi
     return 0
 }
-
-# A stopped service must not stay stopped when the script aborts (failing source
-# check, failed installation, interpreted signal).
-trap 'start_jukebox_service' EXIT
 
 # --- Verify the installation source ----------------------------------------------
 # The installer script is fetched from raw.githubusercontent.com on the Pi. This
@@ -1069,11 +1182,15 @@ check_rfid_reader() {
 # --- Upload the configuration ---------------------------------------------------
 upload_config() {
     echo ">>> Uploading config to /tmp/install_config.env ..."
+    REMOTE_INSTALL_CONFIG_UPLOADED="true"
     if [[ -n "$PASSWORD" ]]; then
         SSHPASS="$PASSWORD" sshpass -e ssh "${SSH_OPTS[@]}" "$SSH_TARGET" \
-            "cat > /tmp/install_config.env" < "$EFFECTIVE_CONFIG"
+            "umask 077; cat > /tmp/install_config.env && chmod 600 /tmp/install_config.env" \
+            < "$EFFECTIVE_CONFIG"
     else
-        ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "cat > /tmp/install_config.env" < "$EFFECTIVE_CONFIG"
+        ssh "${SSH_OPTS[@]}" "$SSH_TARGET" \
+            "umask 077; cat > /tmp/install_config.env && chmod 600 /tmp/install_config.env" \
+            < "$EFFECTIVE_CONFIG"
     fi
     echo "    Config uploaded ($(wc -l < "$EFFECTIVE_CONFIG") lines)."
 }
@@ -1148,6 +1265,18 @@ run_installer() {
 
 # --- Optional: reboot ---------------------------------------------------------------
 reboot_pi() {
+    if [[ "$(detect_powerblock)" == "yes" ]]; then
+        echo ">>> PowerBlock detected: shutting the Raspberry Pi down"
+        echo "    A software reboot would release the power latch and switch the Pi off."
+        if run_remote_sudo "systemctl poweroff"; then
+            echo "    Shutdown triggered. Start the Pi again with the PowerBlock button."
+        else
+            echo "WARNING: Could not trigger the shutdown automatically" >&2
+            echo "         (sudo password required?). Shut the Pi down manually." >&2
+        fi
+        print_powerblock_boot_note
+        return 0
+    fi
     echo ">>> Rebooting the Raspberry Pi ..."
     if run_remote "sudo -n reboot"; then
         echo "    Reboot triggered. The Pi will be reachable again shortly."
@@ -1190,11 +1319,25 @@ check_usb_storage() {
 # =============================================================================
 # Main flow
 # =============================================================================
+if ! powerblock_load_settings "$CONFIG_FILE"; then
+    exit 1
+fi
+if [[ "$POWERBLOCK_CLI_SET" != "true" ]]; then
+    INSTALL_POWERBLOCK="$POWERBLOCK_ENABLE"
+fi
+if ! jellyfin_load_settings "$CONFIG_FILE"; then
+    exit 1
+fi
 print_banner
 test_connection
 preflight
 check_source
 validate_mcp23017
+if [[ "$INSTALL_POWERBLOCK" == "true" ]]; then
+    install_powerblock
+else
+    echo ">>> PowerBlock driver: disabled in the configuration, skipping the installation"
+fi
 configure_ups3s
 stop_jukebox_service
 backup_existing_installation
@@ -1205,8 +1348,13 @@ check_rfid_reader post
 check_usb_storage
 check_mcp23017
 restore_backup
+if [[ "$BACKUP_RESTORE_CONFIG" == "true" && "$BACKUP_AVAILABLE" == "true" ]]; then
+    jellyfin_restore_connection
+fi
 configure_ups3s_app
+configure_jellyfin_offline
 start_jukebox_service
+check_jellyfin
 check_ups3s
 
 echo ""
@@ -1230,6 +1378,15 @@ if [[ "${UPS3S_CHECK_WARNINGS:-0}" -gt 0 ]]; then
 fi
 echo " USB storage    : ${USB_STORAGE_CHECK_STATUS:-not checked}"
 echo " Battery display: ${UPS3S_APP_STATUS:-not configured}"
+if [[ "$INSTALL_POWERBLOCK" == "true" ]]; then
+    echo " PowerBlock     : installed (see above)"
+else
+    echo " PowerBlock     : disabled"
+fi
+echo " Jellyfin       : ${JELLYFIN_CHECK_STATUS:-not checked}"
+if [[ "${JELLYFIN_CHECK_WARNINGS:-0}" -gt 0 ]]; then
+    echo "                  ${JELLYFIN_CHECK_WARNINGS} warning(s) - see the Jellyfin check above"
+fi
 if [[ "$BACKUP_STATUS" == "created" ]]; then
     echo " Backup         : ${BACKUP_RUN_DIR}"
 elif [[ "$BACKUP_STATUS" == "no existing installation" ]]; then
@@ -1258,5 +1415,8 @@ if [[ "$DO_REBOOT" == "true" ]]; then
 else
     echo " Note: The Raspberry Pi should now be rebooted"
     echo "          (e.g. with --reboot or manually 'sudo reboot')."
+    if [[ "$(detect_powerblock)" == "yes" ]]; then
+        print_powerblock_boot_note
+    fi
 fi
 echo "==============================================================="
