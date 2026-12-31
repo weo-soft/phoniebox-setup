@@ -2,12 +2,13 @@
 # =============================================================================
 # Web App settings, applied to the installed application configuration.
 # =============================================================================
-# Shared by setup-phoniebox.sh and quick-setup.sh. The setting is written after
-# the installation and after a configuration restore, so it is also applied
-# when an older backup still contains the previous value.
+# Shared by setup-phoniebox.sh and quick-setup.sh. The settings are written
+# after the installation and after a configuration restore, so they are also
+# applied when an older backup still contains the previous value.
 
 WEBAPP_APP_DIR="${WEBAPP_APP_DIR:-RPi-Jukebox-RFID}"
 WEBAPP_SHOW_COVERS=""
+WEBAPP_LIBRARY_PAGE_SIZE=""
 WEBAPP_CHECK_STATUS="not checked"
 WEBAPP_CHECK_WARNINGS=0
 
@@ -37,10 +38,10 @@ webapp_config_value() {
     printf '%s' "$value"
 }
 
-# Loads WEBAPP_SHOW_COVERS from the application config. An absent value leaves
-# the installed setting unchanged.
+# Loads the Web App settings from the application config. An absent value
+# leaves the installed setting unchanged.
 webapp_load_settings() {
-    local config="$1" covers
+    local config="$1" covers page_size
 
     WEBAPP_CONFIG_FILE="$config"
     covers="$(webapp_config_value "$config" WEBAPP_SHOW_COVERS)"
@@ -51,7 +52,16 @@ webapp_load_settings() {
             return 1
             ;;
     esac
+    page_size="$(webapp_config_value "$config" WEBAPP_LIBRARY_PAGE_SIZE)"
+    case "$page_size" in
+        ""|25|50|100|200|500) ;;
+        *)
+            echo "ERROR: WEBAPP_LIBRARY_PAGE_SIZE must be one of 25, 50, 100, 200, 500." >&2
+            return 1
+            ;;
+    esac
     WEBAPP_SHOW_COVERS="$covers"
+    WEBAPP_LIBRARY_PAGE_SIZE="$page_size"
     return 0
 }
 
@@ -78,7 +88,7 @@ webapp_run_remote_python() {
     run_remote "$cmd"
 }
 
-# Writes webapp.show_covers into the installed application configuration.
+# Writes the Web App display settings into the installed configuration.
 # Prints changed=yes or changed=no.
 webapp_apply_script() {
     cat <<'PY'
@@ -90,7 +100,8 @@ from ruamel.yaml import YAML
 
 
 app = Path.home() / sys.argv[1]
-value = sys.argv[2] == "true"
+covers = sys.argv[2]
+page_size = sys.argv[3]
 config = app / "shared/settings/jukebox.yaml"
 if not config.is_file():
     print("error=no application configuration")
@@ -109,10 +120,20 @@ if not isinstance(webapp, dict):
     webapp = {}
     data["webapp"] = webapp
 
-if webapp.get("show_covers") is value:
+changed = False
+if covers != "-":
+    value = covers == "true"
+    if webapp.get("show_covers") is not value:
+        webapp["show_covers"] = value
+        changed = True
+if page_size != "-":
+    value = int(page_size)
+    if webapp.get("library_page_size") != value:
+        webapp["library_page_size"] = value
+        changed = True
+if not changed:
     print("changed=no")
     raise SystemExit(0)
-webapp["show_covers"] = value
 
 mode = config.stat().st_mode & 0o777
 temporary = config.with_name(config.name + ".setup-webapp-tmp")
@@ -160,19 +181,23 @@ print("installed=yes")
 covers = webapp.get("show_covers")
 print("show_covers=" + ("" if covers is None else (
     "true" if covers is True else "false")))
+page_size = webapp.get("library_page_size")
+print("library_page_size=" + (
+    "" if page_size is None else str(page_size)))
 PY
 }
 
 webapp_apply_settings() {
     local output changed
 
-    if [[ -z "$WEBAPP_SHOW_COVERS" ]]; then
+    if [[ -z "$WEBAPP_SHOW_COVERS" && -z "$WEBAPP_LIBRARY_PAGE_SIZE" ]]; then
         return 0
     fi
 
     echo ">>> Applying the Web App display settings"
     if ! output="$(webapp_run_remote_python \
-            "$(webapp_apply_script)" "$WEBAPP_APP_DIR" "$WEBAPP_SHOW_COVERS")"; then
+            "$(webapp_apply_script)" "$WEBAPP_APP_DIR" \
+            "${WEBAPP_SHOW_COVERS:--}" "${WEBAPP_LIBRARY_PAGE_SIZE:--}")"; then
         echo "WARNING: The Web App settings could not be written;" >&2
         echo "         check the application configuration on the Pi." >&2
         return 0
@@ -182,7 +207,12 @@ webapp_apply_settings() {
         echo "    The installed Web App settings already match."
         return 0
     fi
-    echo "    show cover art: ${WEBAPP_SHOW_COVERS}"
+    if [[ -n "$WEBAPP_SHOW_COVERS" ]]; then
+        echo "    show cover art: ${WEBAPP_SHOW_COVERS}"
+    fi
+    if [[ -n "$WEBAPP_LIBRARY_PAGE_SIZE" ]]; then
+        echo "    library page size: ${WEBAPP_LIBRARY_PAGE_SIZE}"
+    fi
     if ! webapp_restart_app; then
         echo "WARNING: Restart the jukebox service to load the Web App settings." >&2
     fi
@@ -199,13 +229,13 @@ webapp_restart_app() {
     return 1
 }
 
-# Compares the installed show_covers value with WEBAPP_SHOW_COVERS.
+# Compares the installed Web App settings with the requested values.
 check_webapp() {
-    local state installed show_covers warnings=0
+    local state installed show_covers page_size warnings=0
 
     WEBAPP_CHECK_STATUS="not checked"
     WEBAPP_CHECK_WARNINGS=0
-    if [[ -z "$WEBAPP_SHOW_COVERS" ]]; then
+    if [[ -z "$WEBAPP_SHOW_COVERS" && -z "$WEBAPP_LIBRARY_PAGE_SIZE" ]]; then
         return 0
     fi
 
@@ -218,6 +248,7 @@ check_webapp() {
     fi
     installed="$(printf '%s\n' "$state" | sed -n 's/^installed=//p' | tail -n 1)"
     show_covers="$(printf '%s\n' "$state" | sed -n 's/^show_covers=//p' | tail -n 1)"
+    page_size="$(printf '%s\n' "$state" | sed -n 's/^library_page_size=//p' | tail -n 1)"
     if [[ "$installed" != "yes" ]]; then
         warn "The application configuration is missing."
         WEBAPP_CHECK_STATUS="warning"
@@ -225,10 +256,19 @@ check_webapp() {
         return 0
     fi
     echo "    Web App settings:"
-    printf "%-16s: %s\n" "show_covers" "${show_covers:-MISSING}"
-    if [[ "$show_covers" != "$WEBAPP_SHOW_COVERS" ]]; then
-        warn "The installed show_covers value '${show_covers}' does not match '${WEBAPP_SHOW_COVERS}'."
-        warnings=$(( warnings + 1 ))
+    if [[ -n "$WEBAPP_SHOW_COVERS" ]]; then
+        printf "%-20s: %s\n" "show_covers" "${show_covers:-MISSING}"
+        if [[ "$show_covers" != "$WEBAPP_SHOW_COVERS" ]]; then
+            warn "The installed show_covers value '${show_covers}' does not match '${WEBAPP_SHOW_COVERS}'."
+            warnings=$(( warnings + 1 ))
+        fi
+    fi
+    if [[ -n "$WEBAPP_LIBRARY_PAGE_SIZE" ]]; then
+        printf "%-20s: %s\n" "library_page_size" "${page_size:-MISSING}"
+        if [[ "$page_size" != "$WEBAPP_LIBRARY_PAGE_SIZE" ]]; then
+            warn "The installed library_page_size value '${page_size}' does not match '${WEBAPP_LIBRARY_PAGE_SIZE}'."
+            warnings=$(( warnings + 1 ))
+        fi
     fi
     WEBAPP_CHECK_WARNINGS="$warnings"
     if [[ "$warnings" -eq 0 ]]; then

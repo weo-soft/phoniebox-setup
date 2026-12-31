@@ -28,7 +28,7 @@ password:
 
 | | `.env` | `phoniebox.config` |
 | --- | --- | --- |
-| Contents | SSH connection (`PI_HOST`, `SSH_USER`, `SSH_PASSWORD`), source URL (`SOURCE_URL`), optional `APP_CONFIG`/`REBOOT`/`VERIFY_HOST_KEY`/`SHOW_LOG` and the backup settings (`BACKUP`, `RESTORE`, `RESTORE_CONFIG`, `BACKUP_DIR`) | Installer options (`GIT_USER`, `GIT_BRANCH`, `ENABLE_STATIC_IP`, `RFID_READER_MODULE`, ...), the PowerBlock switch (`ENABLE_POWERBLOCK`), the Jellyfin settings, the Web App cover setting (`WEBAPP_SHOW_COVERS`) and the setup-only Jellyfin offline options (`JELLYFIN_OFFLINE_TARGET`, `JELLYFIN_OFFLINE_AUTO_SYNC`, `JELLYFIN_OFFLINE_DOWNLOAD_WORKERS`) |
+| Contents | SSH connection (`PI_HOST`, `SSH_USER`, `SSH_PASSWORD`), source URL (`SOURCE_URL`), optional `APP_CONFIG`/`REBOOT`/`VERIFY_HOST_KEY`/`SHOW_LOG` and the backup settings (`BACKUP`, `RESTORE`, `RESTORE_CONFIG`, `BACKUP_DIR`) | Installer options (`GIT_USER`, `GIT_BRANCH`, `ENABLE_STATIC_IP`, `RFID_READER_MODULE`, ...), the PowerBlock switch (`ENABLE_POWERBLOCK`), the Jellyfin settings, the Web App display settings (`WEBAPP_SHOW_COVERS`, `WEBAPP_LIBRARY_PAGE_SIZE`) and the setup-only Jellyfin offline options (`JELLYFIN_OFFLINE_TARGET`, `JELLYFIN_OFFLINE_AUTO_SYNC`, `JELLYFIN_OFFLINE_DOWNLOAD_WORKERS`) |
 | Transferred to the Pi? | **Never** | Yes (as `/tmp/install_config.env`) |
 | Security | Keep private: `chmod 600 .env`; listed in `.gitignore` (use `.env-example` as template) | Must not contain SSH credentials. May contain the Jellyfin password; keep it private (`chmod 600`) |
 
@@ -105,7 +105,8 @@ script handles the complete flow:
 15. Merge the backed up cards into the fresh card database and, on request,
     restore the configuration files
     — see [Backup and restore](#backup-and-restore)
-16. Apply `WEBAPP_SHOW_COVERS` to the installed application configuration
+16. Apply `WEBAPP_SHOW_COVERS` and `WEBAPP_LIBRARY_PAGE_SIZE` to the installed
+    application configuration
     — see [Web App cover display](#web-app-cover-display)
 17. Enable the battery display in the application configuration and restart
     the jukebox service
@@ -325,8 +326,8 @@ back up and nothing to restore.
   legacy password in the restored YAML is removed; the password remains in the
   secret store. The offline target and auto-sync values are applied from
   `phoniebox.config` afterwards when they are set.
-- The Web App cover setting from `WEBAPP_SHOW_COVERS` is applied again after
-  the restore.
+- The Web App settings from `WEBAPP_SHOW_COVERS` and
+  `WEBAPP_LIBRARY_PAGE_SIZE` are applied again after the restore.
 - The configuration the installer wrote is kept as
   `~/RPi-Jukebox-RFID/shared/settings.pre-restore.tar.gz` on the Pi.
 
@@ -406,6 +407,9 @@ Unknown names abort the script with a list of all supported values.
   [PowerBlock](#powerblock).
 - **`WEBAPP_SHOW_COVERS`** — show cover art in the Web App, including after a
   configuration restore; see [Web App cover display](#web-app-cover-display).
+- **`WEBAPP_LIBRARY_PAGE_SIZE`** — number of library entries rendered per page
+  (25, 50, 100, 200 or 500), including after a configuration restore; see
+  [Web App cover display](#web-app-cover-display).
 - **Jellyfin** — `ENABLE_JELLYFIN`, `JELLYFIN_HOST`, `JELLYFIN_FALLBACK_HOST`,
   `JELLYFIN_USERNAME` and `JELLYFIN_PASSWORD` configure the player backend;
   `JELLYFIN_OFFLINE_TARGET`, `JELLYFIN_OFFLINE_AUTO_SYNC` and
@@ -790,6 +794,13 @@ installed value with the setup configuration.
 The Web App loads its app settings when the page starts. If the jukebox API is
 still starting, the client retries the request until the daemon answers; the
 cover setting then applies to the running kiosk without a manual toggle.
+
+`WEBAPP_LIBRARY_PAGE_SIZE` sets `webapp.library_page_size` in the installed
+`jukebox.yaml`. The supported values are 25, 50, 100, 200 and 500; the
+application default is 25. The setup writes the configured value after the
+installation and again after `--restore-config`, so an older backup cannot
+raise the page size again. The post-install check compares it with the setup
+configuration.
 
 ## RFID reader check
 

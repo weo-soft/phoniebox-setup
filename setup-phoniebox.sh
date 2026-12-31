@@ -267,9 +267,11 @@ installer in the owner-only secret store. JELLYFIN_OFFLINE_TARGET
 (internal or usb:<uuid>) and JELLYFIN_OFFLINE_AUTO_SYNC are applied after the
 installation by this setup script.
 
-Web App: WEBAPP_SHOW_COVERS=true shows cover art in the Web App. The value is
-written after the installation and after a configuration restore, then checked
-against the installed application configuration.
+Web App: WEBAPP_SHOW_COVERS=true shows cover art in the Web App.
+WEBAPP_LIBRARY_PAGE_SIZE sets how many library entries a page renders (one of
+25, 50, 100, 200 or 500). Both values are written after the installation and
+after a configuration restore, then checked against the installed application
+configuration.
 
 Security: keep .env private (chmod 600). Prefer storing the
 password there instead of passing it on the command line.
@@ -616,7 +618,7 @@ build_effective_config() {
     # MCP23017_ADDRESS and MCP23017_I2C_BUS are passed through: the installer
     # enables I2C, adds the overlay and creates the application settings.
     # shellcheck disable=SC2016
-    grep -v -E '^[[:space:]]*(GIT_USER|GIT_BRANCH|SOURCE_URL|RFID_READER_MODULE|ENABLE_UPS3S|UPS3S_[A-Z0-9_]+|ENABLE_POWERBLOCK|WEBAPP_SHOW_COVERS|JELLYFIN_OFFLINE_[A-Z0-9_]+)=' \
+    grep -v -E '^[[:space:]]*(GIT_USER|GIT_BRANCH|SOURCE_URL|RFID_READER_MODULE|ENABLE_UPS3S|UPS3S_[A-Z0-9_]+|ENABLE_POWERBLOCK|WEBAPP_SHOW_COVERS|WEBAPP_LIBRARY_PAGE_SIZE|JELLYFIN_OFFLINE_[A-Z0-9_]+)=' \
         "$CONFIG_FILE" > "$EFFECTIVE_CONFIG" || true
 
     if [[ -n "$rfid_module" ]]; then
@@ -783,6 +785,11 @@ print_banner() {
         echo " Cover display  : ${WEBAPP_SHOW_COVERS}"
     else
         echo " Cover display  : unchanged"
+    fi
+    if [[ -n "$WEBAPP_LIBRARY_PAGE_SIZE" ]]; then
+        echo " Library page   : ${WEBAPP_LIBRARY_PAGE_SIZE}"
+    else
+        echo " Library page   : unchanged"
     fi
     echo " Reboot         : $([ "$DO_REBOOT" = "true" ] && echo "yes (after success)" || echo "no")"
     echo " Host key check : $([ "$VERIFY_HOST_KEY" = "true" ] && echo "yes (accept-new, ${KNOWN_HOSTS_FILE})" || echo "no (not verified)")"
@@ -1414,6 +1421,7 @@ echo " Cover display  : ${WEBAPP_CHECK_STATUS:-not checked}"
 if [[ "${WEBAPP_CHECK_WARNINGS:-0}" -gt 0 ]]; then
     echo "                  ${WEBAPP_CHECK_WARNINGS} warning(s) - see the cover check above"
 fi
+echo " Library page   : ${WEBAPP_CHECK_STATUS:-not checked}"
 if [[ "$BACKUP_STATUS" == "created" ]]; then
     echo " Backup         : ${BACKUP_RUN_DIR}"
 elif [[ "$BACKUP_STATUS" == "no existing installation" ]]; then
