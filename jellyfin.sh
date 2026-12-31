@@ -15,6 +15,7 @@ JELLYFIN_USERNAME=""
 JELLYFIN_PASSWORD=""
 JELLYFIN_OFFLINE_TARGET=""
 JELLYFIN_OFFLINE_AUTO_SYNC=""
+JELLYFIN_OFFLINE_DOWNLOAD_WORKERS=""
 JELLYFIN_CHECK_STATUS="not checked"
 JELLYFIN_CHECK_WARNINGS=0
 
@@ -63,6 +64,7 @@ jellyfin_normalize_host() {
 # Loads and validates the Jellyfin settings from the application config.
 jellyfin_load_settings() {
     local config="$1" enable host fallback username password target auto_sync
+    local workers
 
     JELLYFIN_CONFIG_FILE="$config"
     enable="$(jellyfin_config_value "$config" ENABLE_JELLYFIN)"
@@ -116,6 +118,11 @@ jellyfin_load_settings() {
         echo "ERROR: JELLYFIN_OFFLINE_AUTO_SYNC must be 'true' or 'false'." >&2
         return 1
     fi
+    workers="$(jellyfin_config_value "$config" JELLYFIN_OFFLINE_DOWNLOAD_WORKERS)"
+    if [[ -n "$workers" && ! "$workers" =~ ^[1-4]$ ]]; then
+        echo "ERROR: JELLYFIN_OFFLINE_DOWNLOAD_WORKERS must be between 1 and 4." >&2
+        return 1
+    fi
 
     JELLYFIN_ENABLE="$enable"
     JELLYFIN_HOST="$host"
@@ -124,6 +131,7 @@ jellyfin_load_settings() {
     JELLYFIN_PASSWORD="$password"
     JELLYFIN_OFFLINE_TARGET="$target"
     JELLYFIN_OFFLINE_AUTO_SYNC="$auto_sync"
+    JELLYFIN_OFFLINE_DOWNLOAD_WORKERS="$workers"
     return 0
 }
 
@@ -223,6 +231,7 @@ if not isinstance(offline, dict):
 print("offline_target=" + str(offline.get("target") or ""))
 print("auto_sync=" + (
     "true" if offline.get("auto_sync_cards") is True else "false"))
+print("download_workers=" + str(offline.get("download_workers") or ""))
 PY
 }
 
@@ -379,6 +388,7 @@ from ruamel.yaml import YAML
 app = Path.home() / sys.argv[1]
 target = None if sys.argv[2] == "-" else sys.argv[2]
 auto_sync = None if sys.argv[3] == "-" else (sys.argv[3] == "true")
+workers = None if sys.argv[4] == "-" else int(sys.argv[4])
 config = app / "shared/settings/jukebox.yaml"
 if not config.is_file():
     print("error=no application configuration")
@@ -414,6 +424,10 @@ if auto_sync is not None:
     if offline.get("auto_sync_cards") is not value:
         offline["auto_sync_cards"] = value
         changed = True
+if workers is not None:
+    if offline.get("download_workers") != workers:
+        offline["download_workers"] = workers
+        changed = True
 
 if not changed:
     print("changed=no")
@@ -444,21 +458,24 @@ PY
 # installation. The installer already created the Jellyfin block when it is
 # enabled.
 configure_jellyfin_offline() {
-    local output changed target auto_sync
+    local output changed target auto_sync workers
 
     if [[ "$JELLYFIN_ENABLE" != "true" ]]; then
         return 0
     fi
-    if [[ -z "$JELLYFIN_OFFLINE_TARGET" && -z "$JELLYFIN_OFFLINE_AUTO_SYNC" ]]; then
+    if [[ -z "$JELLYFIN_OFFLINE_TARGET" \
+        && -z "$JELLYFIN_OFFLINE_AUTO_SYNC" \
+        && -z "$JELLYFIN_OFFLINE_DOWNLOAD_WORKERS" ]]; then
         return 0
     fi
 
     echo ">>> Applying the Jellyfin offline settings"
     target="${JELLYFIN_OFFLINE_TARGET:--}"
     auto_sync="${JELLYFIN_OFFLINE_AUTO_SYNC:--}"
+    workers="${JELLYFIN_OFFLINE_DOWNLOAD_WORKERS:--}"
     if ! output="$(jellyfin_run_remote_python \
             "$(jellyfin_offline_script)" \
-            "$JELLYFIN_APP_DIR" "$target" "$auto_sync")"; then
+            "$JELLYFIN_APP_DIR" "$target" "$auto_sync" "$workers")"; then
         echo "WARNING: The Jellyfin offline settings could not be written;" >&2
         echo "         check the application configuration on the Pi." >&2
         return 0
@@ -473,6 +490,9 @@ configure_jellyfin_offline() {
     fi
     if [[ "$JELLYFIN_OFFLINE_AUTO_SYNC" != "" ]]; then
         echo "    auto sync: ${JELLYFIN_OFFLINE_AUTO_SYNC}"
+    fi
+    if [[ "$JELLYFIN_OFFLINE_DOWNLOAD_WORKERS" != "" ]]; then
+        echo "    workers  : ${JELLYFIN_OFFLINE_DOWNLOAD_WORKERS}"
     fi
     if ! jellyfin_restart_app; then
         echo "WARNING: Restart the jukebox service to load the offline settings." >&2
@@ -496,6 +516,7 @@ jellyfin_restart_app() {
 check_jellyfin() {
     local state installed enabled host fallback username password_in_yaml
     local secret_file secret_mode secret_password target auto_sync
+    local workers
     local warnings=0
 
     JELLYFIN_CHECK_STATUS="not checked"
@@ -524,6 +545,7 @@ check_jellyfin() {
     secret_password="$(jellyfin_probe_value "$state" secret_password)"
     target="$(jellyfin_probe_value "$state" offline_target)"
     auto_sync="$(jellyfin_probe_value "$state" auto_sync)"
+    workers="$(jellyfin_probe_value "$state" download_workers)"
 
     echo "    Jellyfin status:"
     if [[ "$installed" != "yes" ]]; then
@@ -596,6 +618,13 @@ check_jellyfin() {
         fi
     else
         printf "%-16s: %s\n" "auto sync" "${auto_sync}"
+    fi
+    if [[ -n "$JELLYFIN_OFFLINE_DOWNLOAD_WORKERS" ]]; then
+        printf "%-16s: %s\n" "offline workers" "${workers:-MISSING}"
+        if [[ "$workers" != "$JELLYFIN_OFFLINE_DOWNLOAD_WORKERS" ]]; then
+            warn "The installed Jellyfin download worker count '${workers}' does not match '${JELLYFIN_OFFLINE_DOWNLOAD_WORKERS}'."
+            warnings=$(( warnings + 1 ))
+        fi
     fi
 
     JELLYFIN_CHECK_WARNINGS="$warnings"

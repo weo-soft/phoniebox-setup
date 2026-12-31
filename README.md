@@ -27,7 +27,7 @@ password:
 
 | | `.env` | `phoniebox.config` |
 | --- | --- | --- |
-| Contents | SSH connection (`PI_HOST`, `SSH_USER`, `SSH_PASSWORD`), source URL (`SOURCE_URL`), optional `APP_CONFIG`/`REBOOT`/`VERIFY_HOST_KEY`/`SHOW_LOG` and the backup settings (`BACKUP`, `RESTORE`, `RESTORE_CONFIG`, `BACKUP_DIR`) | Installer options (`GIT_USER`, `GIT_BRANCH`, `ENABLE_STATIC_IP`, `RFID_READER_MODULE`, ...), the PowerBlock switch (`ENABLE_POWERBLOCK`), the Jellyfin settings and the setup-only Jellyfin offline options (`JELLYFIN_OFFLINE_TARGET`, `JELLYFIN_OFFLINE_AUTO_SYNC`) |
+| Contents | SSH connection (`PI_HOST`, `SSH_USER`, `SSH_PASSWORD`), source URL (`SOURCE_URL`), optional `APP_CONFIG`/`REBOOT`/`VERIFY_HOST_KEY`/`SHOW_LOG` and the backup settings (`BACKUP`, `RESTORE`, `RESTORE_CONFIG`, `BACKUP_DIR`) | Installer options (`GIT_USER`, `GIT_BRANCH`, `ENABLE_STATIC_IP`, `RFID_READER_MODULE`, ...), the PowerBlock switch (`ENABLE_POWERBLOCK`), the Jellyfin settings and the setup-only Jellyfin offline options (`JELLYFIN_OFFLINE_TARGET`, `JELLYFIN_OFFLINE_AUTO_SYNC`, `JELLYFIN_OFFLINE_DOWNLOAD_WORKERS`) |
 | Transferred to the Pi? | **Never** | Yes (as `/tmp/install_config.env`) |
 | Security | Keep private: `chmod 600 .env`; listed in `.gitignore` (use `.env-example` as template) | Must not contain SSH credentials. May contain the Jellyfin password; keep it private (`chmod 600`) |
 
@@ -107,8 +107,9 @@ script handles the complete flow:
 16. Enable the battery display in the application configuration and restart
     the jukebox service
     — see [Battery display](#battery-display)
-17. Apply `JELLYFIN_OFFLINE_TARGET` and `JELLYFIN_OFFLINE_AUTO_SYNC` when
-    configured — see [Jellyfin](#jellyfin)
+17. Apply `JELLYFIN_OFFLINE_TARGET`, `JELLYFIN_OFFLINE_AUTO_SYNC` and
+    `JELLYFIN_OFFLINE_DOWNLOAD_WORKERS` when configured
+    — see [Jellyfin](#jellyfin)
 18. Start the jukebox service again if it was stopped and check the Jellyfin
     configuration and the secret store
     — see [Jellyfin](#jellyfin)
@@ -400,8 +401,9 @@ Unknown names abort the script with a list of all supported values.
   [PowerBlock](#powerblock).
 - **Jellyfin** — `ENABLE_JELLYFIN`, `JELLYFIN_HOST`, `JELLYFIN_FALLBACK_HOST`,
   `JELLYFIN_USERNAME` and `JELLYFIN_PASSWORD` configure the player backend;
-  `JELLYFIN_OFFLINE_TARGET` and `JELLYFIN_OFFLINE_AUTO_SYNC` are applied after
-  the installation. See [Jellyfin](#jellyfin).
+  `JELLYFIN_OFFLINE_TARGET`, `JELLYFIN_OFFLINE_AUTO_SYNC` and
+  `JELLYFIN_OFFLINE_DOWNLOAD_WORKERS` are applied after the installation. See
+  [Jellyfin](#jellyfin).
 
 The full list of options is documented under
 [`documentation/builders/installation.md` → „Non-Interactive Installation“](https://github.com/MiczFlor/RPi-Jukebox-RFID/blob/future3/main/documentation/builders/installation.md#non-interactive-installation)
@@ -752,6 +754,7 @@ Jellyfin offline storage can be preselected with two setup-only options:
 JELLYFIN_OFFLINE_TARGET=internal
 JELLYFIN_OFFLINE_TARGET=usb:<filesystem-uuid>
 JELLYFIN_OFFLINE_AUTO_SYNC=false
+JELLYFIN_OFFLINE_DOWNLOAD_WORKERS=2
 ```
 
 They are not options of the upstream non-interactive installer. The setup
@@ -763,6 +766,11 @@ If an existing installation should change its target and keep its downloads,
 use the migration in **Settings → Jellyfin offline** or configure the target
 there directly. A USB target that is not mounted stays unavailable until the
 medium is connected; its files remain on the medium.
+
+`JELLYFIN_OFFLINE_DOWNLOAD_WORKERS` accepts 1 to 4 parallel track downloads;
+the application default is 2. With a large card download, 4 workers can
+overlap network, file fsync and database updates. The setup writes the value
+into the installed configuration and the post-install check compares it.
 
 ## RFID reader check
 

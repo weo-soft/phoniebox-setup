@@ -183,6 +183,7 @@ JELLYFIN_PASSWORD=""
 # installer default (internal), or use "internal" or "usb:<filesystem-uuid>".
 JELLYFIN_OFFLINE_TARGET=""
 JELLYFIN_OFFLINE_AUTO_SYNC=false
+JELLYFIN_OFFLINE_DOWNLOAD_WORKERS=2
 
 # -----------------------------------------------------------------------------
 # Audio
