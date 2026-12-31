@@ -10,6 +10,7 @@ on a Raspberry Pi — fully automated over SSH, without prompts.
 | `mcp23017.sh` | MCP23017 settings, validation and the expander check |
 | `powerblock.sh` | PowerBlock driver installation, status, boot configuration and reboot detection (sourced by both scripts) |
 | `jellyfin.sh` | Jellyfin settings, validation, optional offline configuration and the installation check (sourced by both scripts) |
+| `webapp.sh` | Web App display settings, applied after the installation and after a configuration restore |
 | `ups3s.sh` | Waveshare UPS Module 3S settings, the monitor check, the remote installer call and the battery block of the application configuration |
 | `ups3s_install.sh` | Root script that installs the UPS monitor service and enables I2C on the Pi |
 | `ups3s_monitor.py` | Userspace INA219 reader for the UPS; runs as the `ups3s-monitor` service |
@@ -27,7 +28,7 @@ password:
 
 | | `.env` | `phoniebox.config` |
 | --- | --- | --- |
-| Contents | SSH connection (`PI_HOST`, `SSH_USER`, `SSH_PASSWORD`), source URL (`SOURCE_URL`), optional `APP_CONFIG`/`REBOOT`/`VERIFY_HOST_KEY`/`SHOW_LOG` and the backup settings (`BACKUP`, `RESTORE`, `RESTORE_CONFIG`, `BACKUP_DIR`) | Installer options (`GIT_USER`, `GIT_BRANCH`, `ENABLE_STATIC_IP`, `RFID_READER_MODULE`, ...), the PowerBlock switch (`ENABLE_POWERBLOCK`), the Jellyfin settings and the setup-only Jellyfin offline options (`JELLYFIN_OFFLINE_TARGET`, `JELLYFIN_OFFLINE_AUTO_SYNC`, `JELLYFIN_OFFLINE_DOWNLOAD_WORKERS`) |
+| Contents | SSH connection (`PI_HOST`, `SSH_USER`, `SSH_PASSWORD`), source URL (`SOURCE_URL`), optional `APP_CONFIG`/`REBOOT`/`VERIFY_HOST_KEY`/`SHOW_LOG` and the backup settings (`BACKUP`, `RESTORE`, `RESTORE_CONFIG`, `BACKUP_DIR`) | Installer options (`GIT_USER`, `GIT_BRANCH`, `ENABLE_STATIC_IP`, `RFID_READER_MODULE`, ...), the PowerBlock switch (`ENABLE_POWERBLOCK`), the Jellyfin settings, the Web App cover setting (`WEBAPP_SHOW_COVERS`) and the setup-only Jellyfin offline options (`JELLYFIN_OFFLINE_TARGET`, `JELLYFIN_OFFLINE_AUTO_SYNC`, `JELLYFIN_OFFLINE_DOWNLOAD_WORKERS`) |
 | Transferred to the Pi? | **Never** | Yes (as `/tmp/install_config.env`) |
 | Security | Keep private: `chmod 600 .env`; listed in `.gitignore` (use `.env-example` as template) | Must not contain SSH credentials. May contain the Jellyfin password; keep it private (`chmod 600`) |
 
@@ -104,18 +105,20 @@ script handles the complete flow:
 15. Merge the backed up cards into the fresh card database and, on request,
     restore the configuration files
     — see [Backup and restore](#backup-and-restore)
-16. Enable the battery display in the application configuration and restart
+16. Apply `WEBAPP_SHOW_COVERS` to the installed application configuration
+    — see [Web App cover display](#web-app-cover-display)
+17. Enable the battery display in the application configuration and restart
     the jukebox service
     — see [Battery display](#battery-display)
-17. Apply `JELLYFIN_OFFLINE_TARGET`, `JELLYFIN_OFFLINE_AUTO_SYNC` and
+18. Apply `JELLYFIN_OFFLINE_TARGET`, `JELLYFIN_OFFLINE_AUTO_SYNC` and
     `JELLYFIN_OFFLINE_DOWNLOAD_WORKERS` when configured
     — see [Jellyfin](#jellyfin)
-18. Start the jukebox service again if it was stopped and check the Jellyfin
-    configuration and the secret store
+19. Start the jukebox service again if it was stopped and check the Jellyfin
+    configuration, the secret store and the Web App cover setting
     — see [Jellyfin](#jellyfin)
-19. Check the UPS 3S, the running monitor and the battery display
+20. Check the UPS 3S, the running monitor and the battery display
     — see [Waveshare UPS Module 3S](#waveshare-ups-module-3s-ina219)
-20. optionally: reboot the Raspberry Pi (`--reboot`)
+21. optionally: reboot the Raspberry Pi (`--reboot`)
 
 > The non-interactive mode skips the welcome and the final reboot prompts —
 > the caller is responsible for the reboot (hence the `--reboot` option).
@@ -322,6 +325,8 @@ back up and nothing to restore.
   legacy password in the restored YAML is removed; the password remains in the
   secret store. The offline target and auto-sync values are applied from
   `phoniebox.config` afterwards when they are set.
+- The Web App cover setting from `WEBAPP_SHOW_COVERS` is applied again after
+  the restore.
 - The configuration the installer wrote is kept as
   `~/RPi-Jukebox-RFID/shared/settings.pre-restore.tar.gz` on the Pi.
 
@@ -399,6 +404,8 @@ Unknown names abort the script with a list of all supported values.
   configuration (and thus the SSH connection) stays untouched.
 - **`ENABLE_POWERBLOCK`** — install the PowerBlock driver; see
   [PowerBlock](#powerblock).
+- **`WEBAPP_SHOW_COVERS`** — show cover art in the Web App, including after a
+  configuration restore; see [Web App cover display](#web-app-cover-display).
 - **Jellyfin** — `ENABLE_JELLYFIN`, `JELLYFIN_HOST`, `JELLYFIN_FALLBACK_HOST`,
   `JELLYFIN_USERNAME` and `JELLYFIN_PASSWORD` configure the player backend;
   `JELLYFIN_OFFLINE_TARGET`, `JELLYFIN_OFFLINE_AUTO_SYNC` and
@@ -771,6 +778,18 @@ medium is connected; its files remain on the medium.
 the application default is 2. With a large card download, 4 workers can
 overlap network, file fsync and database updates. The setup writes the value
 into the installed configuration and the post-install check compares it.
+
+## Web App cover display
+
+`WEBAPP_SHOW_COVERS=true` sets `webapp.show_covers` in the installed
+`jukebox.yaml`. The application default is already `true`; the setup writes the
+configured value after the installation and again after `--restore-config`, so
+an older backup cannot disable the covers. The post-install check compares the
+installed value with the setup configuration.
+
+The Web App loads its app settings when the page starts. If the jukebox API is
+still starting, the client retries the request until the daemon answers; the
+cover setting then applies to the running kiosk without a manual toggle.
 
 ## RFID reader check
 

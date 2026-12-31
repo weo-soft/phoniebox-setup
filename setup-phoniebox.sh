@@ -25,10 +25,10 @@
 #  13. Check the reader configuration and the MCP23017
 #  14. Merge the backed up cards into the fresh card database and, on request,
 #      restore the configuration files
-#  15. Enable the battery display in the application configuration
-#  16. Apply the Jellyfin offline settings and restart the jukebox service
-#  17. Check the Jellyfin configuration, the UPS 3S, its monitor and the battery
-#      display
+#  15. Apply the Jellyfin offline settings and the Web App display configuration
+#  16. Enable the battery display in the application configuration
+#  17. Check the Jellyfin configuration, the Web App display, the UPS 3S, its
+#      monitor and the battery display
 #  18. optionally: reboot the Raspberry Pi (--reboot); a detected PowerBlock
 #      turns this into a shutdown
 #
@@ -99,6 +99,15 @@ if [[ ! -f "$JELLYFIN_HELPER" ]]; then
 fi
 # shellcheck source=/dev/null
 source "$JELLYFIN_HELPER"
+
+# Web App display settings, applied to the installed configuration
+WEBAPP_HELPER="${SCRIPT_DIR}/webapp.sh"
+if [[ ! -f "$WEBAPP_HELPER" ]]; then
+    echo "ERROR: Web App helper not found: $WEBAPP_HELPER" >&2
+    exit 1
+fi
+# shellcheck source=/dev/null
+source "$WEBAPP_HELPER"
 
 # Backup and restore of the settings and the RFID card database
 BACKUP_HELPER="${SCRIPT_DIR}/backup.sh"
@@ -257,6 +266,10 @@ names an optional second address. The password is stored by the application
 installer in the owner-only secret store. JELLYFIN_OFFLINE_TARGET
 (internal or usb:<uuid>) and JELLYFIN_OFFLINE_AUTO_SYNC are applied after the
 installation by this setup script.
+
+Web App: WEBAPP_SHOW_COVERS=true shows cover art in the Web App. The value is
+written after the installation and after a configuration restore, then checked
+against the installed application configuration.
 
 Security: keep .env private (chmod 600). Prefer storing the
 password there instead of passing it on the command line.
@@ -597,13 +610,13 @@ build_effective_config() {
         exit 1
     fi
 
-    # The reader module, the UPS 3S keys, the PowerBlock switch and the
-    # Jellyfin offline options are handled by this script and are not options
-    # of the upstream installer. ENABLE_MCP23017, MCP23017_ADDRESS and
-    # MCP23017_I2C_BUS are passed through: the installer enables I2C, adds the
-    # overlay and creates the application settings.
+    # The reader module, the UPS 3S keys, the PowerBlock switch, the Web App
+    # display value and the Jellyfin offline options are handled by this script
+    # and are not options of the upstream installer. ENABLE_MCP23017,
+    # MCP23017_ADDRESS and MCP23017_I2C_BUS are passed through: the installer
+    # enables I2C, adds the overlay and creates the application settings.
     # shellcheck disable=SC2016
-    grep -v -E '^[[:space:]]*(GIT_USER|GIT_BRANCH|SOURCE_URL|RFID_READER_MODULE|ENABLE_UPS3S|UPS3S_[A-Z0-9_]+|ENABLE_POWERBLOCK|JELLYFIN_OFFLINE_[A-Z0-9_]+)=' \
+    grep -v -E '^[[:space:]]*(GIT_USER|GIT_BRANCH|SOURCE_URL|RFID_READER_MODULE|ENABLE_UPS3S|UPS3S_[A-Z0-9_]+|ENABLE_POWERBLOCK|WEBAPP_SHOW_COVERS|JELLYFIN_OFFLINE_[A-Z0-9_]+)=' \
         "$CONFIG_FILE" > "$EFFECTIVE_CONFIG" || true
 
     if [[ -n "$rfid_module" ]]; then
@@ -765,6 +778,11 @@ print_banner() {
         echo " Jellyfin       : ${JELLYFIN_HOST}"
     else
         echo " Jellyfin       : disabled"
+    fi
+    if [[ -n "$WEBAPP_SHOW_COVERS" ]]; then
+        echo " Cover display  : ${WEBAPP_SHOW_COVERS}"
+    else
+        echo " Cover display  : unchanged"
     fi
     echo " Reboot         : $([ "$DO_REBOOT" = "true" ] && echo "yes (after success)" || echo "no")"
     echo " Host key check : $([ "$VERIFY_HOST_KEY" = "true" ] && echo "yes (accept-new, ${KNOWN_HOSTS_FILE})" || echo "no (not verified)")"
@@ -1328,6 +1346,9 @@ fi
 if ! jellyfin_load_settings "$CONFIG_FILE"; then
     exit 1
 fi
+if ! webapp_load_settings "$CONFIG_FILE"; then
+    exit 1
+fi
 print_banner
 test_connection
 preflight
@@ -1351,10 +1372,12 @@ restore_backup
 if [[ "$BACKUP_RESTORE_CONFIG" == "true" && "$BACKUP_AVAILABLE" == "true" ]]; then
     jellyfin_restore_connection
 fi
+webapp_apply_settings
 configure_ups3s_app
 configure_jellyfin_offline
 start_jukebox_service
 check_jellyfin
+check_webapp
 check_ups3s
 
 echo ""
@@ -1386,6 +1409,10 @@ fi
 echo " Jellyfin       : ${JELLYFIN_CHECK_STATUS:-not checked}"
 if [[ "${JELLYFIN_CHECK_WARNINGS:-0}" -gt 0 ]]; then
     echo "                  ${JELLYFIN_CHECK_WARNINGS} warning(s) - see the Jellyfin check above"
+fi
+echo " Cover display  : ${WEBAPP_CHECK_STATUS:-not checked}"
+if [[ "${WEBAPP_CHECK_WARNINGS:-0}" -gt 0 ]]; then
+    echo "                  ${WEBAPP_CHECK_WARNINGS} warning(s) - see the cover check above"
 fi
 if [[ "$BACKUP_STATUS" == "created" ]]; then
     echo " Backup         : ${BACKUP_RUN_DIR}"

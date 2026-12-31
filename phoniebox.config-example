@@ -146,6 +146,10 @@ ENABLE_POWERBLOCK=false
 # -----------------------------------------------------------------------------
 ENABLE_SAMBA=false
 ENABLE_WEBAPP=true
+# Show cover art in the Web App. The application default is true; the setup
+# writes the configured value after the installation and after a configuration
+# restore. Set false to start with covers hidden.
+WEBAPP_SHOW_COVERS=true
 # Mount USB drives automatically below the MPD music directory. The core
 # installer installs and starts phoniebox-usb-storage.service. Supported
 # filesystems: vfat/FAT32, exFAT, ext4 and NTFS. The service never formats,
