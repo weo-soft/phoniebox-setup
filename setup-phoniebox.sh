@@ -24,7 +24,7 @@
 #  12. Download install-jukebox.sh and run it non-interactively with --config
 #  13. Check the reader configuration and the MCP23017
 #  14. Merge the backed up cards into the fresh card database and, on request,
-#      restore the configuration files
+#      restore the configuration files and the playback history
 #  15. Apply the Jellyfin offline settings and the Web App display configuration
 #  16. Enable the battery display in the application configuration
 #  17. Check the Jellyfin configuration, the Web App display, the UPS 3S, its
@@ -216,10 +216,10 @@ Options:
                          restore the cards afterwards.
   --no-restore           Back up the existing installation, but do not restore
                          the registered cards after the installation.
-  --restore-config       Also restore the configuration files of the backup.
-                         The card database and the reader configuration are
-                         handled separately; device settings come from the
-                         application config.
+  --restore-config       Also restore the configuration files and the playback
+                         history of the backup. The card database and the
+                         reader configuration are handled separately; device
+                         settings come from the application config.
   --backup-dir <dir>     Local directory for the backups
                          (default: ${BACKUP_DEFAULT_DIR})
   --powerblock           Install the PowerBlock driver for this run
@@ -232,8 +232,8 @@ Options:
 Backup: before the installation, the settings directory of an existing
 installation is copied to this machine, because the installation removes it.
 After the installation the registered cards are merged back into the fresh
-card database. '--restore-config' also restores the configuration files. The
-music library is not part of the backup.
+card database. '--restore-config' also restores the configuration files and the
+playback history. The music library is not part of the backup.
 
 Examples:
   $(basename "$0")                            # everything from .env

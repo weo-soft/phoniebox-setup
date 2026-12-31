@@ -8,7 +8,7 @@
 # installation removes an existing installation, it copies the settings
 # directory of that installation to this machine. After the installation it
 # merges the registered cards back into the fresh card database and, on
-# request, restores the configuration files as well.
+# request, restores the configuration files and the playback history as well.
 #
 # The caller provides:
 #   run_remote <command>               runs a shell command on the Pi
@@ -41,6 +41,9 @@ BACKUP_SETTINGS_DIR="${BACKUP_SETTINGS_DIR:-shared/settings}"
 
 # Name of the card database inside the settings directory.
 BACKUP_CARDS_FILENAME="cards.yaml"
+
+# Playback history database inside the settings directory.
+BACKUP_HISTORY_FILENAME="playback_history.sqlite"
 
 # State of the last backup and restore, used by the callers for their reports.
 BACKUP_ENABLE="${BACKUP_ENABLE:-true}"
@@ -417,9 +420,10 @@ backup_collect() {
     return 0
 }
 
-# Restores the configuration files from the backup. The card database and the
-# reader configuration are not part of this step: the cards are merged
-# separately, and the reader is configured from the application config.
+# Restores the configuration files and the playback history from the backup.
+# The card database and the reader configuration are not part of this step:
+# the cards are merged separately, and the reader is configured from the
+# application config.
 backup_restore_config() {
     local settings file files=() failed=0 count=0
     local settings_parent settings_name backup_archive
@@ -443,7 +447,8 @@ backup_restore_config() {
     fi
 
     mapfile -t files < <(find "$settings" -maxdepth 1 -type f \
-        \( -name '*.yaml' -o -name '*.yml' \) \
+        \( -name '*.yaml' -o -name '*.yml' \
+           -o -name "$BACKUP_HISTORY_FILENAME" \) \
         ! -name "$BACKUP_CARDS_FILENAME" ! -name 'rfid.yaml' | sort)
     if [[ ${#files[@]} -eq 0 ]]; then
         RESTORE_CONFIG_STATUS="nothing to restore"

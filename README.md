@@ -279,7 +279,7 @@ the installation and keeps it on the machine that runs the setup:
 
 ```text
 <backup dir>/<host>-<timestamp>/
-├── shared/settings/       cards.yaml, jukebox.yaml, rfid.yaml, gpio.yaml, ...
+├── shared/settings/       cards.yaml, jukebox.yaml, playback_history.sqlite, ...
 ├── settings.tar.gz        the downloaded archive
 ├── backup-info.txt        host, date, revision, file and card count
 ├── cards-current.yaml     the card database after the installation
@@ -289,7 +289,8 @@ the installation and keeps it on the machine that runs the setup:
 The default backup directory is `backups/` next to `setup-phoniebox.sh`; it is
 ignored by Git. `--backup-dir <dir>` (or `BACKUP_DIR` in `.env`) changes it. A
 relative `BACKUP_DIR` is resolved against the directory of the `.env` file.
-Only the settings are backed up, not the music library.
+Only the settings directory is backed up, including the playback history, not
+the music library.
 
 The backup contains the application configuration and can therefore contain
 credentials (for example a Jellyfin password). The directory of a run is
@@ -318,7 +319,8 @@ back up and nothing to restore.
 
 `--restore-config` additionally restores the configuration files of the backup
 (`*.yaml` except `cards.yaml` and `rfid.yaml`): for example `jukebox.yaml`,
-`gpio.yaml`, `mcp23017.yaml`, `sync_rfidcards.yaml` and `logger.yaml`.
+`gpio.yaml`, `mcp23017.yaml`, `sync_rfidcards.yaml` and `logger.yaml`. The
+playback history database `playback_history.sqlite` is restored as well.
 
 - `rfid.yaml` is not restored: the RFID reader is configured from
   `phoniebox.config` during the installation and the settings there are
