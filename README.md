@@ -115,7 +115,7 @@ script handles the complete flow:
     `JELLYFIN_OFFLINE_DOWNLOAD_WORKERS` when configured
     — see [Jellyfin](#jellyfin)
 19. Start the jukebox service again if it was stopped and check the Jellyfin
-    configuration, the secret store and the Web App cover setting
+    configuration, the secret store and the Web App display settings
     — see [Jellyfin](#jellyfin)
 20. Check the UPS 3S, the running monitor and the battery display
     — see [Waveshare UPS Module 3S](#waveshare-ups-module-3s-ina219)
@@ -123,6 +123,12 @@ script handles the complete flow:
 
 > The non-interactive mode skips the welcome and the final reboot prompts —
 > the caller is responsible for the reboot (hence the `--reboot` option).
+
+The application installer also applies the boot-time optimisations of the
+application branch: cloud-init including `cloud-init-main`,
+`NetworkManager-wait-online`, the nginx network ordering, the MPD
+`auto_update` setting and user linger for the installation user. They run as
+part of the installation and need no setup option.
 
 ## Prerequisites
 
