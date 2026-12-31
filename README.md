@@ -14,7 +14,7 @@ on a Raspberry Pi — fully automated over SSH, without prompts.
 | `ups3s.sh` | Waveshare UPS Module 3S settings, the monitor check, the remote installer call and the battery block of the application configuration |
 | `ups3s_install.sh` | Root script that installs the UPS monitor service and enables I2C on the Pi |
 | `ups3s_monitor.py` | Userspace INA219 reader for the UPS; runs as the `ups3s-monitor` service |
-| `backup.sh` | Backup and restore of the application settings and the RFID card database (sourced by both scripts) |
+| `backup.sh` | Backup and restore of the application settings, the RFID card database and the playback history (sourced by both scripts) |
 | `.env` | **Script configuration** — SSH connection data (`PI_HOST`, `SSH_USER`, `SSH_PASSWORD`) and the optional GitHub source URL (`SOURCE_URL`). Contains credentials, **never uploaded to the Pi**, **never committed to git** (see `.gitignore`). Create it from `.env-example`. |
 | `.env-example` | **Template** for `.env` with example values. Copy it and fill in your values: `cp .env-example .env && chmod 600 .env`. |
 | `phoniebox.config` | **Application configuration** — all non-interactive installer options (`GIT_USER`, `GIT_BRANCH`, `ENABLE_*`, ...), the PowerBlock switch and the Jellyfin settings including the offline target. This is the file transferred to the installer and can contain the Jellyfin password; keep it private (`chmod 600`). |
@@ -87,8 +87,8 @@ script handles the complete flow:
 8. Stop the jukebox service of an existing installation — it makes the installer
    skip the reader registration, see
    [Installation over an existing installation](#installation-over-an-existing-installation)
-9. Back up the settings and the RFID card database of the existing installation
-   on this machine — see [Backup and restore](#backup-and-restore)
+9. Back up the settings, the playback history and the RFID card database of the
+   existing installation on this machine — see [Backup and restore](#backup-and-restore)
 10. Check the configured RFID reader against the hardware on the Pi
    — see [RFID reader check](#rfid-reader-check)
 11. Upload `phoniebox.config` to `/tmp/install_config.env` on the Pi
@@ -198,9 +198,9 @@ Then simply run:
 | `-r, --reboot` | Reboot the Raspberry Pi after a successful installation (or `REBOOT=true` in `.env`). |
 | `--verify-host-key` | Verify the SSH host key against `~/.ssh/known_hosts` (`accept-new`; or `VERIFY_HOST_KEY=true` in `.env`). See [SSH host key handling](#ssh-host-key-handling). |
 | `--show-log` | Show the detailed installation log (`~/INSTALL-<timestamp>.log`) **live** while the installation runs (or `SHOW_LOG=true` in `.env`). The script tails the log file on the Pi in a parallel SSH session until the installation finishes. |
-| `--no-backup` | Do not back up the settings and the RFID card database of an existing installation, and do not restore the cards afterwards (or `BACKUP=false` in `.env`). |
+| `--no-backup` | Do not back up the settings, the playback history and the RFID card database of an existing installation, and do not restore the cards afterwards (or `BACKUP=false` in `.env`). |
 | `--no-restore` | Back up the existing installation, but do not restore the registered cards (or `RESTORE=false` in `.env`). |
-| `--restore-config` | Also restore the configuration files of the backup after the installation (or `RESTORE_CONFIG=true` in `.env`). See [Backup and restore](#backup-and-restore). |
+| `--restore-config` | Also restore the configuration files and the playback history of the backup after the installation (or `RESTORE_CONFIG=true` in `.env`). See [Backup and restore](#backup-and-restore). |
 | `--backup-dir <dir>` | Local directory for the backups (or `BACKUP_DIR=<dir>` in `.env`; default: `backups/` next to the script). |
 | `--powerblock` | Install the PowerBlock driver for this run, overriding `ENABLE_POWERBLOCK=false` in `phoniebox.config`. |
 | `--no-powerblock` | Skip the PowerBlock driver installation, overriding `ENABLE_POWERBLOCK=true`. |
